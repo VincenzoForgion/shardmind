@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shardmind</title>
+<style>
+  :root {
+    --paper: #E8EDF1;
+    --sheet: #F7F9FB;
+    --ink: #10233D;
+    --muted: #5A6B80;
+    --line: #C9D3DD;
+    --alarm: #C8371F;
+    --a: #16999B;
+    --b: #2C6BDB;
+    --c: #5A52D2;
+    --d: #8B48C4;
+    --display: "Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif;
+    --text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--paper); }
+  body {
+    margin: 0; color: var(--ink); font: 15px/1.5 var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+  button, textarea { font: inherit; color: inherit; }
+  :focus-visible { outline: 3px solid var(--b); outline-offset: 2px; }
+
+  .page { max-width: 1240px; margin: 0 auto; padding: 28px 28px 48px; }
+
+  header { display: flex; align-items: baseline; gap: 24px; flex-wrap: wrap; }
+  h1 {
+    margin: 0; font: 600 44px/1 var(--display); font-stretch: 78%; letter-spacing: -0.01em;
+  }
+  .facts { color: var(--muted); font-size: 14px; }
+  .facts b { color: var(--ink); font-weight: 600; }
+
+  /* Il modello tagliato in quattro frammenti */
+  .model { margin: 26px 0 30px; }
+  .model > p { margin: 0 0 12px; max-width: 70ch; color: var(--muted); }
+  .strip { display: flex; gap: 14px; align-items: flex-start; }
+  .shard { flex: var(--span) 1 0; min-width: 0; --hue: var(--ink); }
+  .shard[data-slot="0"] { --hue: var(--a); }
+  .shard[data-slot="1"] { --hue: var(--b); }
+  .shard[data-slot="2"] { --hue: var(--c); }
+  .shard[data-slot="3"] { --hue: var(--d); }
+  .cells { display: flex; gap: 3px; height: 54px; }
+  .cell { flex: 1; background: var(--hue); border-radius: 2px; }
+  .shard.off .cell { background: var(--line); }
+  .shard.empty .cell { background: transparent; box-shadow: inset 0 0 0 1.5px var(--line); border-radius: 2px; }
+  .shard.empty .name { color: var(--muted); }
+  .shard .hint { font-size: 13px; color: var(--muted); max-width: 30ch; margin-top: 6px; }
+  .model > .invite { margin: 18px 0 0; max-width: none; font-size: 13px; }
+  .invite code { font: 13px var(--text); color: var(--ink); background: var(--sheet); border: 1px solid var(--line);
+                 border-radius: 3px; padding: 3px 7px; margin: 0 8px 0 4px; word-break: break-all; }
+  .shard.cheat .cell {
+    background: repeating-linear-gradient(135deg, transparent 0 5px, var(--alarm) 5px 7px);
+    box-shadow: inset 0 0 0 2px var(--alarm);
+  }
+  .strip.live .shard:not(.off) .cell { animation: pass 0.9s linear infinite; animation-delay: calc(var(--i) * 36ms); }
+  @keyframes pass { 0%, 18%, 100% { filter: none; } 6% { filter: brightness(1.9) saturate(0.6); } }
+
+  .who { display: flex; align-items: baseline; gap: 10px; margin-top: 10px; }
+  .who .name { font: 600 30px/1 var(--display); font-stretch: 78%; color: var(--hue); }
+  .who .layers { color: var(--muted); font-size: 13px; }
+  .shard.off .name, .shard.cheat .name { color: var(--ink); }
+  .status { font-size: 13px; margin-top: 2px; min-height: 20px; }
+  .shard.cheat .status, .shard.off .status { color: var(--alarm); font-weight: 600; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 0 10px; margin: 8px 0 10px; font-size: 13px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; text-align: right; font-weight: 600; }
+  .acts { display: flex; gap: 6px; flex-wrap: wrap; }
+
+  button {
+    background: transparent; border: 1px solid var(--ink); border-radius: 3px;
+    padding: 5px 10px; font-size: 13px; cursor: pointer;
+  }
+  button:hover:not(:disabled) { background: var(--ink); color: var(--sheet); }
+  button:disabled { opacity: 0.4; cursor: default; }
+  button.main { background: var(--ink); color: var(--sheet); padding: 9px 18px; font-size: 15px; }
+  button.main:hover:not(:disabled) { background: var(--b); border-color: var(--b); }
+
+  .work { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 28px; align-items: start; }
+  section { background: var(--sheet); border: 1px solid var(--line); border-radius: 4px; padding: 20px 22px; }
+  h2 { margin: 0 0 4px; font: 600 22px/1.2 var(--display); font-stretch: 85%; }
+  .lede { margin: 0 0 16px; color: var(--muted); font-size: 14px; max-width: 62ch; }
+
+  .talk { min-height: 220px; max-height: 52vh; overflow-y: auto; margin-bottom: 14px; }
+  .empty { color: var(--muted); padding: 30px 0; max-width: 46ch; }
+  .q { font-weight: 600; margin: 18px 0 6px; white-space: pre-wrap; }
+  .q:first-child { margin-top: 0; }
+  .ans { white-space: pre-wrap; max-width: 68ch; }
+  .ans.failed { color: var(--alarm); }
+  .proof { margin: 10px 0 0; padding-top: 8px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); max-width: 68ch; }
+  .proof b { color: var(--ink); font-weight: 600; }
+  .proof .bad { color: var(--alarm); font-weight: 600; }
+  .bar { display: flex; height: 8px; margin: 8px 0 4px; border-radius: 2px; overflow: hidden; background: var(--line); }
+  .bar i { display: block; }
+  .bar .k1 { background: var(--ink); } .bar .k2 { background: var(--b); } .bar .k3 { background: var(--a); }
+  .key span { margin-right: 14px; white-space: nowrap; }
+  .key span::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 1px; background: var(--sw); }
+
+  form { display: flex; gap: 10px; align-items: flex-end; }
+  textarea {
+    flex: 1; resize: vertical; min-height: 46px; max-height: 160px; padding: 10px 12px;
+    background: #fff; border: 1px solid var(--ink); border-radius: 3px;
+  }
+
+  .tally { margin: 0 0 12px; font-size: 14px; }
+  .tally b { font-weight: 600; }
+  .ledger-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+  ol.feed { list-style: none; margin: 0; padding: 0; max-height: 58vh; overflow-y: auto; }
+  .feed li { display: grid; grid-template-columns: 58px 1fr; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
+  .feed .blk { font: 600 13px/1.5 var(--display); color: var(--muted); }
+  .feed .gas { color: var(--muted); font-size: 12px; }
+  .feed li.alert .txt { color: var(--alarm); }
+  .feed li.net .blk { font-weight: 400; }
+  .notice { margin: 0 0 14px; padding: 8px 12px; border-left: 3px solid var(--alarm); background: #fff; font-size: 14px; }
+  .notice:empty { display: none; }
+
+  @media (max-width: 900px) {
+    .work { grid-template-columns: 1fr; }
+    .strip { flex-wrap: wrap; }
+    .shard { flex: 1 1 42%; }
+    h1 { font-size: 36px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .strip.live .cell { animation: none; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <h1>Shardmind</h1>
+    <div class="facts" id="facts">Avvio della rete…</div>
+  </header>
+
+  <div class="model">
+    <p id="modelLine">Un solo modello, tagliato in quattro frammenti. Ogni nodo ne esegue uno e passa il risultato al successivo.</p>
+    <div class="strip" id="strip" aria-label="I layer del modello divisi fra i nodi"></div>
+    <p class="invite" id="invite" hidden>Invito per chi vuole fare da nodo: <code id="inviteCode"></code>
+      <button id="copyInvite" type="button">Copia l'invito</button></p>
+  </div>
+
+  <div class="work">
+    <section>
+      <h2>Fai una domanda al modello</h2>
+      <p class="lede">La risposta attraversa tutti i nodi a ogni parola. Il modello è piccolo e capisce meglio l'inglese: serve a provare la rete, non a dare risposte affidabili.</p>
+      <p class="notice" id="notice" role="status"></p>
+      <div class="talk" id="talk" aria-live="polite">
+        <p class="empty" id="empty">Nessuna domanda ancora. Scrivine una qui sotto e guarda i frammenti accendersi mentre i nodi lavorano.</p>
+      </div>
+      <form id="ask">
+        <textarea id="prompt" rows="1" placeholder="Explain in two sentences why the sky is blue." aria-label="La tua domanda"></textarea>
+        <button class="main" id="send" type="submit">Chiedi alla rete</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>Registro sulla blockchain</h2>
+      <p class="lede">Qui finisce solo ciò che serve a fidarsi: chi partecipa, l'impronta del lavoro, crediti e dispute. Le domande restano fuori.</p>
+      <p class="tally" id="tally"></p>
+      <div class="ledger-acts">
+        <button id="flush">Registra ora il lotto</button>
+        <button id="liar">Simula un'accusa falsa</button>
+      </div>
+      <ol class="feed" id="feed"></ol>
+    </section>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const fmt = (n) => Number(n).toLocaleString("it-IT");
+const messages = [];
+let busy = false, complete = true;
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || "Comando non riuscito");
+  return data;
+}
+
+function notice(text) { $("notice").textContent = text || ""; }
+
+async function command(path, body, waiting) {
+  notice(waiting);
+  setBusy(true);
+  try { await post(path, body); notice(""); }
+  catch (e) { notice(e.message); }
+  finally { setBusy(false); refresh(); }
+}
+
+function setBusy(on) {
+  busy = on;
+  $("send").disabled = on || !complete;
+  $("strip").classList.toggle("live", on);
+  document.querySelectorAll(".acts button, .ledger-acts button").forEach((b) => (b.disabled = on));
+}
+
+function renderStrip(s) {
+  const strip = $("strip");
+  strip.replaceChildren();
+  let index = 0;
+  s.nodes.forEach((n, slot) => {
+    const span = n.layers[1] - n.layers[0];
+    const shard = el("div", "shard" + (n.empty ? " empty" : !n.up ? " off" : n.cheating ? " cheat" : ""));
+    shard.dataset.slot = slot;
+    shard.style.setProperty("--span", span);
+    const cells = el("div", "cells");
+    for (let i = 0; i < span; i++) {
+      const c = el("div", "cell");
+      c.style.setProperty("--i", index++);
+      cells.append(c);
+    }
+    const who = el("div", "who");
+    who.append(el("span", "name", n.name), el("span", "layers", `layer ${n.layers[0]}–${n.layers[1] - 1}`));
+    if (n.empty) {
+      shard.append(cells, who, el("div", "status", "Posto libero"),
+                   el("div", "hint", "Nessun nodo ospita questi layer. Avvia “Avvia nodo.bat” per occuparlo."));
+      strip.append(shard);
+      return;
+    }
+    const status = el("div", "status", !n.up ? "Spento" : n.cheating ? "Sta barando" : n.external ? "Attivo, nodo esterno" : "Attivo");
+    const cap = s.memory_cap_gb ? ` su ${fmt(s.memory_cap_gb * 1000)}` : "";
+    const dl = el("dl");
+    dl.append(el("dt", "", "Crediti"), el("dd", "", fmt(n.credits)),
+              el("dt", "", "Memoria"), el("dd", "", n.memory_mb ? fmt(n.memory_mb) + cap + " MB" : "–"));
+    if (n.external) { shard.append(cells, who, status, dl); strip.append(shard); return; }
+    const acts = el("div", "acts");
+    const cheat = el("button", "", n.cheating ? "Torna onesto" : "Fai barare");
+    cheat.onclick = () => command("/api/node", { name: n.name, action: n.cheating ? "honest" : "cheat" },
+      `${n.name} si riavvia con un altro programma…`);
+    const power = el("button", "", n.up ? "Spegni" : "Accendi");
+    power.onclick = () => command("/api/node", { name: n.name, action: n.up ? "stop" : "start" },
+      n.up ? `${n.name} si spegne…` : `${n.name} si accende…`);
+    cheat.disabled = power.disabled = busy;
+    if (!n.up) cheat.disabled = true;
+    acts.append(cheat, power);
+    shard.append(cells, who, status, dl, acts);
+    strip.append(shard);
+  });
+}
+
+function renderLedger(s) {
+  $("facts").innerHTML = "";
+  const f = $("facts");
+  f.append("Modello ", el("b", "", s.model), `, ${s.total_layers} layer. Blocco `, el("b", "", fmt(s.block)),
+           `. ${fmt(s.sessions)} ${s.sessions === 1 ? "domanda servita" : "domande servite"}.`);
+  $("invite").hidden = !s.invite;
+  if (s.invite) $("inviteCode").textContent = s.invite;
+  complete = s.complete;
+  $("send").disabled = busy || !complete;
+  $("liar").disabled = busy || !complete;
+  $("modelLine").textContent = complete
+    ? `Un solo modello, tagliato in ${s.nodes.length === 2 ? "due" : s.nodes.length} frammenti. Ogni nodo ne esegue uno e passa il risultato al successivo.`
+    : "La rete è incompleta: finché tutti i frammenti non hanno un nodo, il modello non può rispondere.";
+  const t = $("tally");
+  t.replaceChildren();
+  if (s.pending === 0) t.append("Nessuna domanda in attesa di registrazione.");
+  else t.append(el("b", "", String(s.pending)), ` ${s.pending === 1 ? "domanda aspetta" : "domande aspettano"} il prossimo lotto. `,
+                `Si registra da solo ogni ${s.batch_size}.`);
+  $("flush").disabled = busy || s.pending === 0;
+  const feed = $("feed");
+  feed.replaceChildren();
+  s.feed.forEach((e) => {
+    const li = el("li", e.kind);
+    li.append(el("span", "blk", e.block != null ? "Blocco " + e.block : "Rete"));
+    const body = el("div");
+    body.append(el("div", "txt", e.text));
+    if (e.gas != null) body.append(el("div", "gas", `${fmt(e.gas)} gas`));
+    li.append(body);
+    feed.append(li);
+  });
+}
+
+async function refresh() {
+  try {
+    const s = await (await fetch("/api/state")).json();
+    renderStrip(s);
+    renderLedger(s);
+  } catch (e) {
+    $("facts").textContent = "La rete non risponde. Riavvia il programma app.py.";
+  }
+}
+
+function proofLine(st) {
+  const p = el("div", "proof");
+  const line = el("div");
+  line.append(el("b", "", `${st.tokens} token`), `, il primo dopo ${fmt(Math.round(st.ttft_ms))} ms, poi ${st.tps.toFixed(1).replace(".", ",")} al secondo. `,
+              `${st.receipts} ricevute firmate${st.receipts_ok ? "" : " NON valide"}. `);
+  line.append(st.audit_ok
+    ? `Controllo a campione: il lavoro di ${st.audited} è stato ricalcolato e combacia.`
+    : el("span", "bad", `Controllo a campione: il lavoro di ${st.audited} non combacia. Vedi il registro.`));
+  p.append(line);
+  const t = st.per_token, sum = t.compute + t.signing + t.network || 1;
+  const bar = el("div", "bar");
+  [["k1", t.compute], ["k2", t.signing], ["k3", t.network]].forEach(([k, v]) => {
+    const i = el("i", k); i.style.width = (100 * v / sum) + "%"; bar.append(i);
+  });
+  const key = el("div", "key");
+  [["var(--ink)", "calcolo", t.compute], ["var(--b)", "firme", t.signing], ["var(--a)", "rete", t.network]].forEach(([c, label, v]) => {
+    const s = el("span", "", `${label} ${v.toFixed(1).replace(".", ",")} ms`); s.style.setProperty("--sw", c); key.append(s);
+  });
+  p.append(bar, key);
+  return p;
+}
+
+$("ask").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const text = $("prompt").value.trim();
+  if (!text || busy) return;
+  $("empty")?.remove();
+  notice("");
+  messages.push({ role: "user", content: text });
+  const talk = $("talk");
+  const ans = el("div", "ans", "");
+  talk.append(el("div", "q", text), ans);
+  talk.scrollTop = talk.scrollHeight;
+  $("prompt").value = "";
+  setBusy(true);
+  let answer = "", failed = false;
+  try {
+    const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages }) });
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const e = JSON.parse(line);
+        if (e.t === "token") { answer += e.text; ans.textContent = answer; talk.scrollTop = talk.scrollHeight; }
+        else if (e.t === "done") { talk.append(proofLine(e.stats)); talk.scrollTop = talk.scrollHeight; }
+        else if (e.t === "error") { failed = true; ans.classList.add("failed"); ans.textContent = (answer ? answer + "\n\n" : "") + e.error; }
+      }
+    }
+  } catch (e) {
+    failed = true; ans.classList.add("failed"); ans.textContent = "Connessione con il programma interrotta.";
+  }
+  if (failed) messages.pop(); else messages.push({ role: "assistant", content: answer });
+  setBusy(false);
+  refresh();
+});
+
+$("prompt").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); $("ask").requestSubmit(); }
+});
+$("copyInvite").onclick = async () => {
+  await navigator.clipboard.writeText($("inviteCode").textContent);
+  $("copyInvite").textContent = "Invito copiato";
+  setTimeout(() => ($("copyInvite").textContent = "Copia l'invito"), 2000);
+};
+$("flush").onclick = () => command("/api/flush", {}, "Registrazione del lotto…");
+$("liar").onclick = () => command("/api/false-accusation", {}, "Un revisore disonesto accusa un nodo onesto. L'arbitro sta ricalcolando…");
+
+refresh();
+setInterval(() => { if (!busy) refresh(); }, 2000);
+</script>
+</body>
+</html>

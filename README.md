@@ -1,0 +1,134 @@
+# Shardmind
+
+**An experiment: a blockchain where the nodes run one AI model together.**
+
+Each node hosts a slice of a language model. A prompt travels through the nodes, every hop produces a signed receipt, and a smart contract records who did the work, awards credits and settles disputes. Running the model is the work the chain rewards.
+
+This is an early prototype built in public. Everything below runs on a single machine.
+
+## What works today
+
+- **Split inference.** Qwen2.5 models split across separate node processes produce the same tokens as the intact model.
+- **A model too big for one node.** Qwen2.5-1.5B (3.1 GB in FP16) fails to load in one node capped at 2 GB of GPU memory, and runs across two capped nodes.
+- **On-chain ledger.** A Solidity contract on a local Ethereum chain stores the node registry, a Merkle root per batch of sessions, simulated credits and disputes. Prompts, tensors and weights stay off-chain. There is no token.
+- **Catching cheaters.** A node that skips its layers is caught by random recomputation, loses its credits and is removed.
+- **Disputes.** An accuser posts a bond; the accused can contest; a third node drawn by the contract recomputes. Whoever lied loses everything.
+- **Secure channel.** TLS 1.3 between nodes, identities proven with the node's Ethereum key, and per-session route permits signed by the coordinator.
+- **Node program.** A node creates its own key, joins with an invite, loads its slice, registers itself on-chain and contests accusations on its own.
+
+## What is not solved
+
+- **Different hardware.** Verification compares results exactly, which only holds on identical hardware. Not tested across different GPUs.
+- **Trust in the arbiter and the coordinator.** Disputes are not yet reduced to a single on-chain-verifiable step, and one coordinator routes all requests.
+- **Real networks.** Never run across two physical machines. Latency over the internet is unmeasured.
+- **Privacy.** Nodes can see the activations they process.
+- **Not audited.** The security scheme uses standard primitives but has had no expert review.
+
+The rest of this document is in Italian: setup, files, measurements and known limits.
+
+---
+
+# Note in italiano
+
+## Come eseguirlo (Windows, Python 3.11)
+
+Con doppio clic, dopo l'installazione:
+
+- `Avvia rete.bat`: accende la rete con il modello grande, senza nodi. Poi apri http://127.0.0.1:8800.
+- `Avvia nodo.bat`: accende un nodo che si unisce alla rete. Avvialo due volte per avere due nodi.
+- `Avvia rete (LAN).bat` e `Avvia nodo (LAN).bat`: come sopra, ma fra computer diversi della stessa rete locale. Il nodo chiede l'invito mostrato nella pagina della rete.
+
+Installazione e comandi da terminale:
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install "torch==2.14.1+cu126" --index-url https://download.pytorch.org/whl/cu126
+.\.venv\Scripts\python.exe -m pip install transformers safetensors huggingface_hub numpy psutil web3 eth-tester py-evm "eth-hash[pycryptodome]" py-solc-x
+.\.venv\Scripts\python.exe download_model.py small
+.\.venv\Scripts\python.exe download_model.py big
+$env:PYTHONUTF8='1'
+.\.venv\Scripts\python.exe app.py                                  # modello piccolo su CPU, 4 nodi avviati da qui
+.\.venv\Scripts\python.exe app.py --profile big --wait-for-nodes   # modello grande su GPU, nodi esterni
+.\.venv\Scripts\python.exe node.py                                 # un nodo che si unisce alla rete
+.\.venv\Scripts\python.exe test_capacity.py  # un nodo solo non regge il modello grande, due sì
+.\.venv\Scripts\python.exe verify.py         # il modello diviso dà gli stessi token di quello intero?
+.\.venv\Scripts\python.exe test_contract.py  # lotti, gas e dispute dello smart contract
+.\.venv\Scripts\python.exe demo_net.py       # demo e misure da terminale (modello piccolo)
+```
+
+Se la cartella del progetto ha un percorso molto lungo, PyTorch per GPU non si carica: i file `.bat` assegnano alla cartella la lettera `S:` per evitarlo. In una cartella dal percorso breve non serve.
+
+## File
+
+- `app.py`, `ui/index.html`: interfaccia web locale (domande al modello, nodi, crediti, registro).
+- `node.py`: programma per chi vuole fare da nodo (crea la propria chiave, riceve i layer, si registra da solo).
+- `shardmind/setup.py`: profili della rete (`small` su CPU, `big` su scheda grafica con tetto di memoria).
+- `test_capacity.py`: prova del modello che non entra in un nodo solo.
+- `shardmind/secure.py`: canale cifrato con identità verificata e permessi di percorso.
+- `test_security.py`: prove di attacco (estraneo, impostore, intermediario, intercettazione).
+- `shardmind/model.py`: uno stadio del modello (layer contigui) con la sua cache.
+- `shardmind/network.py`: ricevute firmate e controlli sulle ricevute.
+- `shardmind/wire.py`: protocollo fra nodi (TCP, intestazione JSON e tensori in byte grezzi).
+- `shardmind/node_server.py`: il programma di un nodo.
+- `shardmind/cluster.py`: avvio dei nodi, generazione e controllo attraverso la rete.
+- `shardmind/ledger.py`, `shardmind/hashing.py`: collegamento alla catena locale, lotti e prove.
+- `contracts/ShardmindLedger.sol`: lo smart contract (lotti, crediti, dispute).
+- `verify.py`, `test_contract.py`, `demo_net.py`: test e demo.
+- `results/`: risultati dell'ultima esecuzione.
+
+## Cosa funziona oggi
+
+- 10 prompt su 10 danno gli stessi token del modello intero (greedy, FP32, CPU, stessa macchina).
+- Nessun nodo carica il modello intero: ognuno legge dal file solo i propri pesi.
+- Un nodo che salta il proprio lavoro viene scoperto dal ricalcolo a campione, perde i crediti ed è escluso.
+- Una ricevuta alterata viene rilevata da firma e impronta on-chain.
+- Le domande si registrano a lotti: da circa 105.000 gas per una domanda sola a 876 gas ciascuna in un lotto da 100.
+- Chi accusa blocca una cauzione; l'accusato può contestare e un arbitro estratto dal contratto ricalcola. Chi ha mentito perde tutti i crediti.
+
+## Sicurezza delle connessioni (2026-12-18, test_security.py: 15 controlli su 15)
+
+- Tutto il traffico fra coordinatore e nodi, e fra nodo e nodo, viaggia in TLS 1.3.
+- Ogni parte dimostra di possedere la chiave Ethereum con cui è registrata; la firma è legata al certificato della connessione, quindi un intermediario viene scoperto.
+- Un nodo accetta comandi solo dal coordinatore indicato nell'invito, e dati da elaborare solo dal nodo che lo precede in un percorso firmato dal coordinatore per quella sessione.
+- Costo misurato: circa 1 ms per token sulla stessa macchina.
+- Non provato: due computer fisicamente diversi. Lo schema usa primitive standard ma non è stato revisionato da esperti.
+- La pagina web non ha autenticazione e resta visibile solo dal computer della rete.
+
+## Modello più grande del singolo nodo (2026-12-18, test_capacity.py)
+
+Qwen2.5-1.5B in FP16 pesa 3,09 GB. Ogni nodo ha un tetto di 2 GB sulla scheda grafica (RTX 4060).
+
+- Un nodo solo: il caricamento fallisce per memoria insufficiente a 1,98 GB.
+- Due nodi: 1,60 GB e 1,51 GB, entrambi sotto il tetto. Risposte identiche al modello intero 4/4, ricalcoli a campione 4/4, circa 30 token/s.
+- Limite della prova: i due nodi condividono la stessa scheda grafica dello stesso computer. Il tetto è imposto dal programma, non da due macchine distinte.
+
+## Misure del 2026-12-18 (demo_net.py, CPU i7-13650HX, FP32, 48 token, mediana di 3 prove)
+
+Due esecuzioni dello stesso test nello stesso giorno hanno dato risultati molto diversi per il modello intero:
+
+| Esecuzione | Modello intero | Quattro nodi |
+|---|---|---|
+| Prima | primo token 284 ms, poi 10,4 token/s | 206 ms, poi 11,1 token/s |
+| Seconda | primo token 138 ms, poi 18,5 token/s | 228 ms, poi 9,6 token/s |
+
+Quindi non si può ancora dire quanto rallenta la divisione: nella seconda esecuzione i quattro nodi vanno a circa metà velocità. Serve un benchmark ripetuto, a computer scarico e con alimentazione collegata.
+
+Dati stabili fra le due esecuzioni:
+
+- Quattro programmi separati danno gli stessi token del modello intero.
+- Per ogni token i nodi impiegano 89-102 ms: calcolo 69-78%, impronte e firme 20-25%, rete locale 3-6%.
+- Dati: 3,5 KiB per passaggio fra nodi, 6 passaggi per token (21 KiB).
+- Memoria: 2,9 GB in totale; il nodo A ne usa 1,1 GB.
+- Un nodo spento a metà risposta produce un errore esplicito in meno di 3 s, le cache vengono liberate e la richiesta successiva riesce.
+
+## Limiti noti
+
+- I nodi sono programmi separati ma sullo stesso computer (127.0.0.1): manca la prova su rete vera, dove ogni passaggio costa di più.
+- Il confronto esatto dei risultati vale sulla stessa macchina. Tra hardware diversi è da dimostrare.
+- Il contratto si fida del verdetto dell'arbitro e del lavoro dichiarato dal coordinatore: la disputa non è ancora ridotta a un'operazione verificabile on-chain.
+- Nell'interfaccia revisore, arbitro e nodi sono identità diverse ma gestite dallo stesso programma.
+- Il programma del nodo richiede Python, le librerie e la cartella del progetto già presenti: non è ancora un installatore per estranei. La modalità fra computer diversi (LAN) non è stata provata su due macchine vere.
+- La chiave del nodo è salvata in chiaro in `node_data/`.
+- Il controllo è a campione (uno stadio su quattro per sessione): un baro può passare inosservato per più sessioni.
+- La catena è locale e i crediti sono punti simulati, non un token.
+- Le prestazioni non sono state misurate con un benchmark rigoroso.

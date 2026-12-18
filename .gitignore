@@ -1,0 +1,17 @@
+# Ambiente Python e file temporanei
+.venv/
+__pycache__/
+*.pyc
+
+# Pesi dei modelli: si scaricano con download_model.py
+models/
+
+# Chiavi private dei nodi: non vanno mai pubblicate
+node_data/
+
+# Risultati e registri delle esecuzioni locali
+results/
+invite.txt
+
+# Impostazioni locali degli strumenti
+.claude/

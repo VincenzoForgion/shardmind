@@ -22,7 +22,7 @@ from eth_account import Account
 from eth_utils import keccak
 
 from . import secure, wire
-from .model import Stage, apply_memory_cap, gpu_peak_mb, tensor_bytes
+from .model import Stage, apply_memory_cap, degrade, gpu_peak_mb, tensor_bytes
 from .network import Node, receipt_digest
 from .setup import DEVICE, DTYPE, MEMORY_CAP_GB, MODEL_DIR
 
@@ -35,6 +35,8 @@ class NodeService:
     def __init__(self, name, key, start, end, first=False, last=False, cheat=None, hub_address=None):
         apply_memory_cap(DEVICE, MEMORY_CAP_GB)
         stage = Stage(MODEL_DIR, start, end, first=first, last=last, device=DEVICE, dtype=DTYPE)
+        if cheat in ("skip-layer", "quant8"):  # bari discreti, per le prove
+            degrade(stage, cheat)
         self.node = Node(name, Account.from_key(key), stage, cheat=cheat)
         self.identity = secure.Identity(self.node.account)
         self.hub_address = hub_address  # l'unico che puo' dare comandi a questo nodo
@@ -80,7 +82,7 @@ class NodeService:
             raise wire.ProtocolError("identificativo di sessione non valido")
         state = self.sessions.get(session)
         if state is None:
-            state = self.sessions[session] = {"step": 0, "inputs": [], "seen": time.monotonic(),
+            state = self.sessions[session] = {"step": 0, "inputs": [], "outputs": [], "seen": time.monotonic(),
                                               "next": None, "upstream": upstream, "ticket": ticket}
         elif state["upstream"] != upstream:
             raise secure.AuthError("questa sessione appartiene a un altro mittente")
@@ -89,6 +91,7 @@ class NodeService:
         out, receipt = self.node.process(session, step, h, prev)
         compute, signing = self.node.last_timing
         state["inputs"].append(h)
+        state["outputs"].append(out)  # il revisore puo' chiedere di mostrare cio' che e' stato firmato
         state["step"] += 1
         state["seen"] = time.monotonic()
         timing = {"node": self.node.name, "compute": compute, "receipt": signing, "sent": 0}
@@ -190,11 +193,11 @@ class NodeService:
                 self._sweep()
                 if op == "generate":
                     self.generate(sock, hdr, peer)
-                elif op == "inputs":  # per chi controlla: gli ingressi ricevuti in una sessione
-                    inputs = self.sessions.get(hdr["session"], {"inputs": []})["inputs"]
-                    for t in inputs:
+                elif op in ("inputs", "outputs"):  # per chi controlla: i dati ricevuti e prodotti in una sessione
+                    tensors = self.sessions.get(hdr["session"], {}).get(op, [])
+                    for t in tensors:
                         wire.send(sock, {"type": "tensor", **wire.tensor_header(t)}, tensor_bytes(t))
-                    wire.send(sock, {"type": "end", "count": len(inputs)})
+                    wire.send(sock, {"type": "end", "count": len(tensors)})
                 elif op == "close":
                     self._drop(hdr["session"])
                     wire.send(sock, {"ok": True})
@@ -258,7 +261,7 @@ def main():
     ap.add_argument("--end", type=int, required=True)
     ap.add_argument("--first", action="store_true")
     ap.add_argument("--last", action="store_true")
-    ap.add_argument("--cheat", choices=["lazy"], default=None)
+    ap.add_argument("--cheat", choices=["lazy", "skip-layer", "quant8"], default=None)
     args = ap.parse_args()
     service = NodeService(args.name, os.environ["SHARDMIND_NODE_KEY"], args.start, args.end,
                           first=args.first, last=args.last, cheat=args.cheat,

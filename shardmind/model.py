@@ -52,6 +52,28 @@ def tensor_hash(t):
     return h.hexdigest()
 
 
+def rel_error(out, ref):
+    """Quanto dista un risultato da un altro, in proporzione alla sua
+    grandezza: il massimo fra le posizioni. Zero = identici."""
+    out, ref = out.detach().float().cpu(), ref.detach().float().cpu()
+    return float(((out - ref).norm(dim=-1) / ref.norm(dim=-1).clamp_min(1e-12)).max())
+
+
+def degrade(stage, mode):
+    """Solo per le prove: trasforma uno stadio onesto in uno che risparmia
+    calcolo di nascosto, saltando un layer o usando pesi compressi a 8 bit."""
+    if mode == "skip-layer":
+        stage.blocks.pop(len(stage.blocks) // 2)
+    elif mode == "quant8":
+        for block in stage.blocks:
+            for name, w in block.items():
+                if w.dim() == 2:
+                    scale = w.abs().max() / 127
+                    block[name] = (w / scale).round().clamp(-127, 127) * scale
+    else:
+        raise ValueError(mode)
+
+
 def file_hash(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:

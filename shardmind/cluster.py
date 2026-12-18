@@ -12,9 +12,9 @@ from pathlib import Path
 from eth_account import Account
 
 from . import secure, wire
-from .model import Stage, tensor_hash
+from .model import Stage, rel_error, tensor_hash
 from .network import SessionResult
-from .setup import DEVICE, DTYPE, MODEL_DIR
+from .setup import AUDIT_TOLERANCE, DEVICE, DTYPE, MODEL_DIR
 
 ROOT = Path(__file__).parent.parent
 LOG_DIR = ROOT / "results" / "logs"
@@ -119,15 +119,21 @@ class RemoteNode:
     def close_session(self, session):
         self.request({"op": "close", "session": session})
 
-    def inputs(self, session, hidden):
+    def _tensors(self, op, session, hidden):
         tensors = []
         with self.connect() as sock:
-            wire.send(sock, {"op": "inputs", "session": session})
+            wire.send(sock, {"op": op, "session": session})
             while True:
                 hdr, payload = wire.recv(sock)
                 if hdr.get("type") != "tensor":
                     return tensors
                 tensors.append(wire.to_tensor(hdr, payload, hidden))
+
+    def inputs(self, session, hidden):
+        return self._tensors("inputs", session, hidden)
+
+    def outputs(self, session, hidden):
+        return self._tensors("outputs", session, hidden)
 
     def stop(self):
         with self._ctl_lock:
@@ -187,25 +193,40 @@ def generate(tok, eos, route, prompt_ids, max_new_tokens, on_text=None):
     return res
 
 
-def audit_remote(res, stage_idx, hidden):
-    """Il revisore chiede al nodo gli ingressi che ha ricevuto, controlla che
-    combacino con le ricevute firmate e ricalcola il lavoro con una propria
-    copia dei pesi. Restituisce il primo passo che non combacia, oppure None."""
+def audit_remote(res, stage_idx, hidden, device=None, dtype=None, tolerance=AUDIT_TOLERANCE):
+    """Controllo a campione del lavoro di un nodo.
+
+    Il revisore chiede al nodo i dati che ha ricevuto e quelli che ha prodotto.
+    1. Devono essere esattamente quelli firmati nelle ricevute: qui il
+       confronto e' esatto, perche' sono byte gia' scritti.
+    2. Poi ricalcola con la propria copia dei pesi e confronta il risultato
+       con quello del nodo entro una tolleranza: hardware diversi non danno
+       numeri identici, ma chi bara si allontana molto di piu'.
+
+    Restituisce il primo passo che non supera il controllo, oppure None.
+    Lo scarto massimo osservato resta in res.audit_error.
+    """
     node, n = res.route[stage_idx], len(res.route)
     inputs = node.inputs(res.session, hidden)
-    if len(inputs) != len(res.receipts) // n:
+    outputs = node.outputs(res.session, hidden)
+    res.audit_error = None
+    if len(inputs) != len(res.receipts) // n or len(outputs) != len(inputs):
         return 0
-    stage = Stage(MODEL_DIR, node.start, node.end, last=node.last, device=DEVICE, dtype=DTYPE)
+    stage = Stage(MODEL_DIR, node.start, node.end, last=node.last, device=device or DEVICE, dtype=dtype or DTYPE)
+    worst = 0.0
     try:
-        for step, h_in in enumerate(inputs):
+        for step, (h_in, h_out) in enumerate(zip(inputs, outputs)):
             receipt = res.receipts[step * n + stage_idx]
-            if tensor_hash(h_in) != receipt["in"]:
-                return step
-            if tensor_hash(stage.forward("audit", h_in.to(stage.device))) != receipt["out"]:
+            if tensor_hash(h_in) != receipt["in"] or tensor_hash(h_out) != receipt["out"]:
+                return step  # il nodo non mostra quello che aveva firmato
+            mine = stage.forward("audit", h_in.to(stage.device, stage.dtype))
+            worst = max(worst, rel_error(mine, h_out))
+            res.audit_error = worst
+            if worst > tolerance:
                 return step
         return None
     finally:
         del stage
-        if DEVICE == "cuda":
+        if (device or DEVICE) == "cuda":
             import torch
             torch.cuda.empty_cache()

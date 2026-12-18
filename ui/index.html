@@ -295,13 +295,16 @@ async function refresh() {
   }
 }
 
+const pct = (x) => (x * 100).toLocaleString("it-IT", { maximumSignificantDigits: 2 }) + "%";
+
 function proofLine(st) {
   const p = el("div", "proof");
   const line = el("div");
   line.append(el("b", "", `${st.tokens} token`), `, il primo dopo ${fmt(Math.round(st.ttft_ms))} ms, poi ${st.tps.toFixed(1).replace(".", ",")} al secondo. `,
               `${st.receipts} ricevute firmate${st.receipts_ok ? "" : " NON valide"}. `);
   line.append(st.audit_ok
-    ? `Controllo a campione: il lavoro di ${st.audited} è stato ricalcolato e combacia.`
+    ? `Controllo a campione: il lavoro di ${st.audited} è stato ricalcolato e combacia` +
+      (st.audit_error != null ? ` (scarto ${pct(st.audit_error)}, limite ${pct(st.audit_tolerance)}).` : ".")
     : el("span", "bad", `Controllo a campione: il lavoro di ${st.audited} non combacia. Vedi il registro.`));
   p.append(line);
   const t = st.per_token, sum = t.compute + t.signing + t.network || 1;

@@ -32,7 +32,7 @@ from shardmind.cluster import RemoteNode, audit_remote, close_everywhere, genera
 from shardmind.ledger import Ledger
 from shardmind.model import WEIGHTS_FILE, ModelConfig, file_hash
 from shardmind.network import check_receipts
-from shardmind.setup import MEMORY_CAP_GB, MODEL_DIR, PROFILE, PROFILE_NAME, SPLIT
+from shardmind.setup import AUDIT_TOLERANCE, MEMORY_CAP_GB, MODEL_DIR, PROFILE, PROFILE_NAME, SPLIT
 
 HOST, PORT = "127.0.0.1", 8800  # la pagina resta visibile solo da questo computer
 CONTROL_PORT = 8801             # porta, cifrata, da cui entrano i nodi esterni
@@ -247,7 +247,7 @@ class Hub:
         cheater = res.route[stage]
         self.flush()
         acc_id = self.ledger.accuse(res.session, stage, self.validator.address)
-        self.say(f"Il revisore accusa {cheater.name}: il lavoro ricalcolato non combacia con le ricevute",
+        self.say(f"Il revisore accusa {cheater.name}: il lavoro ricalcolato si discosta oltre la tolleranza",
                  "alert", self.ledger.log[-1])
         self.ledger.mine(self.ledger.challenge_blocks + 1)
         burned = self.ledger.node_state(cheater.address)["credits"]
@@ -301,6 +301,7 @@ class Hub:
                 "tokens": len(res.tokens), "ttft_ms": res.ttft * 1000, "tps": res.decode_tps,
                 "receipts": len(res.receipts), "receipts_ok": problem is None,
                 "audited": res.route[stage].name, "audit_ok": bad_step is None,
+                "audit_error": getattr(res, "audit_error", None), "audit_tolerance": AUDIT_TOLERANCE,
                 "per_token": {"total": total, "compute": compute, "signing": signing,
                               "network": max(total - compute - signing, 0)},
                 "wire_kib": res.wire_bytes / 1024,

@@ -25,6 +25,16 @@ PROFILES = {
     },
 }
 
+# Tolleranza dei controlli: scarto relativo massimo ammesso fra il lavoro di
+# un nodo e il ricalcolo del revisore. Hardware diversi non danno risultati
+# identici, quindi il confronto esatto accuserebbe i nodi onesti.
+# Misure su questo computer (drift_test.py, test_tolerance.py): a parita' di
+# precisione un nodo onesto resta sotto 0,001, mentre chi bara parte da 0,064.
+# REGOLA: il revisore usa la stessa precisione dei nodi (quella del profilo).
+# Con precisioni diverse lo scarto onesto arriva a 0,0075, troppo vicino al
+# limite. Il valore va rivisto quando ci saranno misure su altre schede grafiche.
+AUDIT_TOLERANCE = 0.01
+
 PROFILE_NAME = os.environ.get("SHARDMIND_PROFILE", "small")
 PROFILE = PROFILES[PROFILE_NAME]
 MODEL_DIR = PROFILE["model_dir"]

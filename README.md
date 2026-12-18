@@ -11,14 +11,15 @@ This is an early prototype built in public. Everything below runs on a single ma
 - **Split inference.** Qwen2.5 models split across separate node processes produce the same tokens as the intact model.
 - **A model too big for one node.** Qwen2.5-1.5B (3.1 GB in FP16) fails to load in one node capped at 2 GB of GPU memory, and runs across two capped nodes.
 - **On-chain ledger.** A Solidity contract on a local Ethereum chain stores the node registry, a Merkle root per batch of sessions, simulated credits and disputes. Prompts, tensors and weights stay off-chain. There is no token.
-- **Catching cheaters.** A node that skips its layers is caught by random recomputation, loses its credits and is removed.
+- **Catching cheaters.** A node that skips layers or runs degraded weights is caught by random recomputation, loses its credits and is removed.
+- **Tolerance-based verification.** Honest nodes on different hardware do not produce identical numbers, so the check compares results within a tolerance. Measured on one machine: honest drift stays below 0.001 at the same precision, the mildest cheat tested starts at 0.064.
 - **Disputes.** An accuser posts a bond; the accused can contest; a third node drawn by the contract recomputes. Whoever lied loses everything.
 - **Secure channel.** TLS 1.3 between nodes, identities proven with the node's Ethereum key, and per-session route permits signed by the coordinator.
 - **Node program.** A node creates its own key, joins with an invite, loads its slice, registers itself on-chain and contests accusations on its own.
 
 ## What is not solved
 
-- **Different hardware.** Verification compares results exactly, which only holds on identical hardware. Not tested across different GPUs.
+- **Different hardware.** The tolerance was measured on one machine (CPU versus one NVIDIA GPU). Other GPU vendors are untested, and the auditor must use the same precision as the node: with mixed precision the honest drift (0.0075) comes too close to the 0.01 limit.
 - **Trust in the arbiter and the coordinator.** Disputes are not yet reduced to a single on-chain-verifiable step, and one coordinator routes all requests.
 - **Real networks.** Never run across two physical machines. Latency over the internet is unmeasured.
 - **Privacy.** Nodes can see the activations they process.
@@ -64,6 +65,8 @@ Se la cartella del progetto ha un percorso molto lungo, PyTorch per GPU non si c
 - `node.py`: programma per chi vuole fare da nodo (crea la propria chiave, riceve i layer, si registra da solo).
 - `shardmind/setup.py`: profili della rete (`small` su CPU, `big` su scheda grafica con tetto di memoria).
 - `test_capacity.py`: prova del modello che non entra in un nodo solo.
+- `drift_test.py`: quanto differiscono i risultati fra processore e scheda grafica, e quanto si allontana chi bara.
+- `test_tolerance.py`: i controlli con tolleranza non accusano i nodi onesti e scoprono tre tipi di baro.
 - `shardmind/secure.py`: canale cifrato con identità verificata e permessi di percorso.
 - `test_security.py`: prove di attacco (estraneo, impostore, intermediario, intercettazione).
 - `shardmind/model.py`: uno stadio del modello (layer contigui) con la sua cache.
@@ -84,6 +87,23 @@ Se la cartella del progetto ha un percorso molto lungo, PyTorch per GPU non si c
 - Una ricevuta alterata viene rilevata da firma e impronta on-chain.
 - Le domande si registrano a lotti: da circa 105.000 gas per una domanda sola a 876 gas ciascuna in un lotto da 100.
 - Chi accusa blocca una cauzione; l'accusato può contestare e un arbitro estratto dal contratto ricalcola. Chi ha mentito perde tutti i crediti.
+
+## Controlli con tolleranza (2026-12-18, drift_test.py e test_tolerance.py)
+
+Scarto relativo rispetto al processore in FP32, sugli stessi sei layer e 180 passi:
+
+| Nodo onesto | Scarto massimo | | Nodo che bara | Scarto minimo |
+|---|---|---|---|---|
+| Processore, un solo thread | 0,0000012 | | Pesi compressi a 8 bit | 0,064 |
+| Scheda grafica FP32 | 0,0000024 | | Salta un layer su sei | 0,22 |
+| Scheda grafica FP32 con TF32 | 0,00085 | | Salta l'ultimo layer | 0,24 |
+| Scheda grafica FP16 | 0,0025 | | Salta tutti i layer | 0,49 |
+
+- Il confronto esatto non regge: cambiando solo il numero di thread nessun risultato resta identico (0 su 180).
+- Il revisore ora chiede al nodo ingressi e uscite, controlla che siano quelli firmati nelle ricevute (confronto esatto) e confronta il proprio ricalcolo con l'uscita del nodo entro uno scarto dell'1%.
+- Regola: il revisore usa la stessa precisione dei nodi. Con precisioni diverse lo scarto di un nodo onesto arriva a 0,0075, troppo vicino al limite.
+- Un nodo onesto che riceve dati sbagliati da un baro a monte non viene accusato.
+- Limite: misure fatte su un solo computer. Mancano schede di altre marche e il confronto FP16 fra due schede diverse.
 
 ## Sicurezza delle connessioni (2026-12-18, test_security.py: 15 controlli su 15)
 
@@ -124,7 +144,7 @@ Dati stabili fra le due esecuzioni:
 ## Limiti noti
 
 - I nodi sono programmi separati ma sullo stesso computer (127.0.0.1): manca la prova su rete vera, dove ogni passaggio costa di più.
-- Il confronto esatto dei risultati vale sulla stessa macchina. Tra hardware diversi è da dimostrare.
+- La tolleranza dei controlli è tarata su un solo computer: va verificata su altre schede grafiche.
 - Il contratto si fida del verdetto dell'arbitro e del lavoro dichiarato dal coordinatore: la disputa non è ancora ridotta a un'operazione verificabile on-chain.
 - Nell'interfaccia revisore, arbitro e nodi sono identità diverse ma gestite dallo stesso programma.
 - Il programma del nodo richiede Python, le librerie e la cartella del progetto già presenti: non è ancora un installatore per estranei. La modalità fra computer diversi (LAN) non è stata provata su due macchine vere.

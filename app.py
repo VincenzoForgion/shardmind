@@ -30,9 +30,10 @@ from transformers import AutoTokenizer
 from shardmind import cluster, secure, wire
 from shardmind.cluster import RemoteNode, audit_remote, close_everywhere, generate
 from shardmind.ledger import Ledger
-from shardmind.model import WEIGHTS_FILE, ModelConfig, file_hash
+from shardmind.model import WEIGHTS_FILE, ModelConfig, file_hash, model_sizes
+from shardmind.planner import capacity, needed_gb, plan
 from shardmind.network import check_receipts
-from shardmind.setup import AUDIT_TOLERANCE, MEMORY_CAP_GB, MODEL_DIR, PROFILE, PROFILE_NAME, SPLIT
+from shardmind.setup import AUDIT_TOLERANCE, DTYPE, MEMORY_CAP_GB, MODEL_DIR, PROFILE, PROFILE_NAME, SPLIT
 
 HOST, PORT = "127.0.0.1", 8800  # la pagina resta visibile solo da questo computer
 CONTROL_PORT = 8801             # porta, cifrata, da cui entrano i nodi esterni
@@ -51,6 +52,9 @@ MAX_NEW = 160
 MAX_PROMPT_TOKENS = 1200
 BATCH_SIZE = 5
 UI_FILE = Path(__file__).parent / "ui" / "index.html"
+
+
+DEVICE_NAMES = {"cuda": "scheda grafica", "cpu": "processore"}
 
 
 class Busy(Exception):
@@ -75,7 +79,10 @@ class Hub:
         self.identity = cluster.set_identity(self.ledger.accounts[0])
         self.invite = f"{self.identity.address}@{lan_address() if LAN else '127.0.0.1'}:{CONTROL_PORT}"
         self.join_lock = threading.Lock()
-        self.reserved = {}  # indirizzo -> (posto, quando): nodi esterni che stanno entrando
+        self.sizes = model_sizes(MODEL_DIR, DTYPE)
+        self.split = SPLIT   # chi ospita quali layer: [(nome, primo, ultimo escluso)]
+        self.offers = {}     # indirizzo -> cosa offre un nodo esterno in attesa
+        self.assigned = {}   # indirizzo -> (posto, quando): nodi a cui e' stato affidato un pezzo
         self.feed = deque(maxlen=80)
         self.busy = threading.Lock()
         self.names = {}       # indirizzo -> nome
@@ -92,13 +99,23 @@ class Hub:
         self.names[self.validator.address] = "il revisore"
         self.note(self.ledger.register_node("revisore", self.validator.address, 0, self.cfg.layers),
                   "Il revisore si registra")
-        last = len(SPLIT) - 1
+        # Un secondo nodo con tutto il modello, perche' ci sia sempre un arbitro
+        # diverso da chi accusa.
+        reserve = next(self._accounts)
+        self.names[reserve.address] = "l'arbitro di riserva"
+        self.note(self.ledger.register_node("arbitro di riserva", reserve.address, 0, self.cfg.layers),
+                  "L'arbitro di riserva si registra")
         if WAIT_FOR_NODES:
-            # Nessun nodo avviato da qui: i posti si riempiono quando qualcuno
-            # avvia il programma del nodo e chiede di entrare.
-            self.route = [None] * len(SPLIT)
-            self.say(f"La rete è vuota: servono {len(SPLIT)} nodi per far girare {PROFILE['label']}", "net")
+            # Nessun nodo avviato da qui: chi avvia il programma del nodo dichiara
+            # memoria e velocita', e il coordinatore decide chi ospita quali layer.
+            self.split, self.route = None, []
+            need = needed_gb(self.cfg.layers, self.sizes)
+            self.say(f"La rete è vuota: per far girare {PROFILE['label']} servono in tutto circa"
+                     f" {need:.1f} GB di memoria fra i nodi", "net")
             return
+        if SPLIT is None:
+            raise SystemExit("Questo profilo funziona solo con nodi esterni: aggiungi --wait-for-nodes.")
+        last = len(SPLIT) - 1
         self.route = [self._make_node(name, s, e, i == 0, i == last) for i, (name, s, e) in enumerate(SPLIT)]
         for node in self.route:
             node.launch()
@@ -137,57 +154,121 @@ class Hub:
         raise KeyError(name)
 
     def _require_complete(self):
-        missing = [f"{s}–{e - 1}" for (_, s, e), node in zip(SPLIT, self.route) if node is None]
+        if not self.split:
+            raise Incomplete("La rete non è ancora formata: i nodi presenti non offrono abbastanza memoria."
+                             " Avvia un altro nodo con \"Avvia nodo.bat\".")
+        missing = [f"{s}–{e - 1}" for (_, s, e), node in zip(self.split, self.route) if node is None]
         if missing:
             raise Incomplete(f"La rete è incompleta: nessun nodo ospita i layer {', '.join(missing)}."
                              f" Avvia un altro nodo con \"Avvia nodo.bat\".")
 
-    # --- nodi esterni che chiedono di entrare ---------------------------------
+    # --- nodi esterni: si presentano, il coordinatore decide chi ospita cosa ----
     def join(self, address):
+        """Primo contatto: il nodo scopre quale modello usa la rete."""
+        if self.ledger.node_state(address)["jailed"]:
+            raise ValueError("Questo nodo è stato escluso dalla rete.")
+        return {"profile": PROFILE_NAME, "model": PROFILE["label"], "model_hash": self.model_hash,
+                "contract": self.ledger.contract.address, "dtype": DTYPE, "devices": PROFILE["devices"],
+                "memory_cap_gb": MEMORY_CAP_GB}
+
+    def offer(self, address, device, capacity_gb, sec_per_layer):
+        """Il nodo dichiara cosa mette a disposizione: dispositivo, memoria e velocita'."""
+        if device not in PROFILE["devices"]:
+            raise ValueError(f"Questa rete accetta solo nodi su: {', '.join(PROFILE['devices'])}.")
+        if not (0 < float(capacity_gb) < 1024 and 0 < float(sec_per_layer) < 60):
+            raise ValueError("offerta non valida")
         with self.join_lock:
-            chain = self.ledger.node_state(address)
-            if chain["jailed"]:
+            if self.ledger.node_state(address)["jailed"]:
                 raise ValueError("Questo nodo è stato escluso dalla rete.")
-            now = time.monotonic()
-            self.reserved = {a: r for a, r in self.reserved.items() if now - r[1] < 300}
-            for i, node in enumerate(self.route):  # un nodo esterno spento lascia libero il posto
-                if node is not None and node.external and not node.is_up():
-                    self.say(f"{node.name} non risponde più: il suo posto è libero", "net")
-                    self.route[i] = None
-            taken = {r[0] for a, r in self.reserved.items() if a != address}
-            free = [i for i, node in enumerate(self.route) if node is None and i not in taken]
-            if chain["registered"]:  # torna un nodo già noto: può riprendere solo i suoi layer
-                free = [i for i in free if tuple(SPLIT[i][1:]) == tuple(chain["layers"])]
-            if not free:
-                raise ValueError("La rete è già completa: per ora non servono altri nodi.")
-            slot = free[0]
-            self.reserved[address] = (slot, now)
-            name, start, end = SPLIT[slot]
-            tx = None if chain["registered"] else self.ledger.prepare_registration(address, start, end)
-            return {"name": name, "start": start, "end": end, "first": slot == 0,
-                    "last": slot == len(SPLIT) - 1, "profile": PROFILE_NAME, "model": PROFILE["label"],
-                    "model_hash": self.model_hash, "contract": self.ledger.contract.address, "tx": tx}
+            if any(n is not None and n.address == address for n in self.route):
+                raise ValueError("Questo nodo fa già parte della rete.")
+            self.offers[address] = {"id": address, "device": device, "capacity_gb": float(capacity_gb),
+                                    "sec_per_layer": float(sec_per_layer), "seen": time.monotonic()}
+            self._plan()
+            return self._status(address)
+
+    def poll(self, address):
+        with self.join_lock:
+            if address in self.offers:
+                self.offers[address]["seen"] = time.monotonic()
+            self._plan()
+            return self._status(address)
+
+    def _status(self, address):
+        if address in self.assigned:
+            slot = self.assigned[address][0]
+            name, start, end = self.split[slot]
+            chain = self.ledger.node_state(address)
+            same = chain["registered"] and tuple(chain["layers"]) == (start, end)
+            tx = None if same else self.ledger.prepare_registration(address, start, end)
+            return {"status": "assigned", "name": name, "start": start, "end": end, "first": slot == 0,
+                    "last": slot == len(self.split) - 1, "tx": tx}
+        if address not in self.offers:
+            raise ValueError("Richiesta scaduta: riavvia il programma del nodo.")
+        if self.split and all(n is not None for n in self.route):
+            return {"status": "full"}
+        return {"status": "waiting", "have_gb": sum(o["capacity_gb"] for o in self.offers.values()),
+                "need_gb": needed_gb(self.cfg.layers, self.sizes, max(1, len(self.offers))),
+                "nodes": len(self.offers)}
+
+    def _plan(self):
+        """Tiene aggiornato il piano. Va chiamato con join_lock gia' preso."""
+        now = time.monotonic()
+        # Chi non si fa sentire da mezzo minuto ha chiuso il programma.
+        self.offers = {a: o for a, o in self.offers.items() if now - o["seen"] < 30}
+        self.assigned = {a: v for a, v in self.assigned.items() if a in self.offers and now - v[1] < 600}
+        for i, node in enumerate(self.route):  # un nodo esterno spento lascia libero il posto
+            if node is not None and node.external and not node.is_up():
+                self.say(f"{node.name} non risponde più: il suo posto è libero", "net")
+                self.route[i] = None
+        if self.split and not self.assigned and all(n is None for n in self.route):
+            self.split, self.route = None, []  # non e' rimasto nessuno: si riparte da capo
+        if self.split is None:
+            result = plan(list(self.offers.values()), self.cfg.layers, self.sizes)
+            if result is None:
+                return
+            self.split = [(chr(ord("A") + i), s, e) for i, (_, s, e) in enumerate(result["route"])]
+            self.route = [None] * len(self.split)
+            self.assigned = {addr: (i, now) for i, (addr, _, _) in enumerate(result["route"])}
+            parts = ", ".join(f"{name} {e - s} layer su {DEVICE_NAMES[self.offers[addr]['device']]}"
+                              for (name, s, e), (addr, _, _) in zip(self.split, result["route"]))
+            self.say(f"Piano della rete: {parts}. Stima {1 / result['seconds_per_token']:.0f} parole al secondo"
+                     f" di solo calcolo", "net")
+            return
+        taken = {v[0] for v in self.assigned.values()}
+        for i, node in enumerate(self.route):  # posti rimasti vuoti: al nodo adatto piu' veloce
+            if node is not None or i in taken:
+                continue
+            _, start, end = self.split[i]
+            fits = [o for a, o in self.offers.items() if a not in self.assigned
+                    and capacity(o, self.sizes, i == 0) >= end - start]
+            if fits:
+                chosen = min(fits, key=lambda o: o["sec_per_layer"])
+                self.assigned[chosen["id"]] = (i, now)
 
     def ready(self, address, host, port, raw_tx):
         with self.join_lock:
-            if address not in self.reserved:
+            if address not in self.assigned:
                 raise ValueError("Richiesta scaduta: riavvia il programma del nodo.")
-            slot = self.reserved[address][0]
-            name, start, end = SPLIT[slot]
+            slot = self.assigned[address][0]
+            name, start, end = self.split[slot]
             if raw_tx:
                 self.ledger.relay(raw_tx, f"registrazione di {name}")
-                self.say(f"Un nuovo nodo si registra con la propria chiave: {name}, layer {start}–{end - 1}",
+                self.say(f"Un nodo registra con la propria chiave i layer {start}–{end - 1}: {name}",
                          "chain", self.ledger.log[-1])
             chain = self.ledger.node_state(address)
             if not chain["registered"] or tuple(chain["layers"]) != (start, end) or chain["jailed"]:
                 raise ValueError("La registrazione sulla blockchain non corrisponde ai layer assegnati.")
             node = RemoteNode(name, SimpleNamespace(address=address), int(port), start, end,
-                              first=slot == 0, last=slot == len(SPLIT) - 1, host=host)
+                              first=slot == 0, last=slot == len(self.split) - 1, host=host)
             node.external = True
             stats = node.stats(timeout=10)
             if stats["address"] != address or stats["layers"] != [start, end]:
                 raise ValueError("Il nodo in ascolto non corrisponde a quello registrato.")
-            del self.reserved[address]
+            node.device = stats["device"]
+            node.sec_per_layer = self.offers.get(address, {}).get("sec_per_layer")
+            del self.assigned[address]
+            self.offers.pop(address, None)
             self.names[address] = name
             self.route[slot] = node
             missing = sum(n is None for n in self.route)
@@ -224,7 +305,7 @@ class Hub:
             self.say(f"Il posto di {old.name} è libero: serve un nuovo nodo", "net")
             return
         old.stop()
-        letter = SPLIT[stage][0]
+        letter = self.split[stage][0]
         self._generation[letter] = self._generation.get(letter, 1) + 1
         new = self._make_node(f"{letter}{self._generation[letter]}", old.start, old.end, old.first, old.last)
         new.launch()
@@ -364,7 +445,7 @@ class Hub:
     # --- stato per la pagina ---------------------------------------------------
     def state(self):
         nodes = []
-        for (slot_name, start, end), node in zip(SPLIT, self.route):
+        for (slot_name, start, end), node in zip(self.split or [], self.route):
             if node is None:
                 nodes.append({"empty": True, "name": slot_name, "layers": [start, end]})
                 continue
@@ -373,15 +454,22 @@ class Hub:
                 try:
                     stats = node.stats(timeout=3)
                     mem = stats["gpu_peak_mb"] or round(stats["rss"] / 1e6)
+                    node.device = stats["device"]
                 except OSError:
                     up = False
             chain = self.ledger.node_state(node.address)
             nodes.append({"name": node.name, "layers": [node.start, node.end], "up": up,
                           "cheating": node.name in self.cheating, "credits": chain["credits"],
-                          "memory_mb": mem, "address": node.address, "external": node.external})
+                          "memory_mb": mem, "address": node.address, "external": node.external,
+                          "device": DEVICE_NAMES.get(getattr(node, "device", None)),
+                          "ms_per_layer": (node.sec_per_layer * 1000 if getattr(node, "sec_per_layer", None) else None)})
         return {
             "model": PROFILE["label"], "total_layers": self.cfg.layers,
-            "memory_cap_gb": MEMORY_CAP_GB, "complete": all(n is not None for n in self.route),
+            "memory_cap_gb": MEMORY_CAP_GB,
+            "complete": bool(self.route) and all(n is not None for n in self.route),
+            "lobby": [{"device": DEVICE_NAMES[o["device"]], "capacity_gb": o["capacity_gb"],
+                       "ms_per_layer": o["sec_per_layer"] * 1000} for o in self.offers.values()],
+            "need_gb": needed_gb(self.cfg.layers, self.sizes, max(1, len(self.offers))),
             "contract": self.ledger.contract.address, "block": self.ledger.block_number(),
             "pending": len(self.ledger.pending), "batch_size": BATCH_SIZE, "sessions": self.sessions,
             "busy": self.busy.locked(), "nodes": nodes,
@@ -507,6 +595,10 @@ class ControlHandler(socketserver.BaseRequestHandler):
             try:
                 if hdr.get("op") == "join":
                     reply = self.hub.join(peer)
+                elif hdr.get("op") == "offer":
+                    reply = self.hub.offer(peer, hdr["device"], hdr["capacity_gb"], hdr["sec_per_layer"])
+                elif hdr.get("op") == "poll":
+                    reply = self.hub.poll(peer)
                 elif hdr.get("op") == "ready":
                     self.hub.ready(peer, self.client_address[0], hdr["port"], hdr.get("raw_tx"))
                     reply = {}

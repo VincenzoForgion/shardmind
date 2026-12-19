@@ -16,6 +16,7 @@ This is an early prototype built in public. Everything below runs on a single ma
 - **Disputes.** An accuser posts a bond; the accused can contest; a third node drawn by the contract recomputes. Whoever lied loses everything.
 - **Secure channel.** TLS 1.3 between nodes, identities proven with the node's Ethereum key, and per-session route permits signed by the coordinator.
 - **Node program.** A node creates its own key, joins with an invite, loads its slice, registers itself on-chain and contests accusations on its own.
+- **Mixed hardware.** Nodes can run on a GPU or on the CPU. Each node reports its free memory and its measured time per layer, and the coordinator assigns layers so the model fits and the estimated time per token is lowest. A slow node is used only when the memory of the others is not enough.
 
 ## What is not solved
 
@@ -27,12 +28,22 @@ This is an early prototype built in public. Everything below runs on a single ma
 
 ## Run a node on a second computer (untested across real machines)
 
-Needs Windows, Python 3.11 and an NVIDIA GPU with about 2 GB of free memory.
+Needs Windows and Python 3.11. An NVIDIA GPU is used if present, otherwise the node runs on the CPU.
 
 1. On the first computer run `Avvia rete (LAN).bat`, open http://127.0.0.1:8800 and copy the invite.
-2. On the same computer run `Avvia nodo (LAN).bat` and paste the invite. It takes the first slice.
+2. On the same computer run `Avvia nodo (LAN).bat` and paste the invite. When asked, offer only part of the memory, otherwise one large GPU can host the whole model and no second node is needed.
 3. On the second computer download this repository into a short path such as `C:\Shardmind`, run `Installa.bat` (about 6 GB of downloads, with a hardware check before the model is fetched), then run `Avvia nodo (LAN).bat` and paste the same invite.
 4. Allow Python through the Windows firewall on private networks on both computers.
+
+## Ideas borrowed from other projects
+
+No code was copied; these designs shaped ours.
+
+- [Petals](https://github.com/bigscience-workshop/petals) (MIT): benchmark a node with single-token steps after a warm-up, and cost a route as compute per block plus a fixed time per hop.
+- [exo](https://github.com/exo-explore/exo) (Apache-2.0): size a node by free memory, not total, and prefer fewer nodes.
+- [prima.cpp](https://arxiv.org/abs/2504.08791) (MIT): choose the split that minimises time per token using each device's measured speed, not only its memory.
+- [TOPLOC](https://arxiv.org/abs/2501.16007) (MIT): verify with a tolerance on recomputed activations, and treat a different precision as tampering.
+- [Verde](https://arxiv.org/abs/2502.19405): narrow a dispute to a single operator. Not implemented here; it is the direction for removing trust in the arbiter.
 
 The rest of this document is in Italian: setup, files, measurements and known limits.
 
@@ -44,8 +55,8 @@ The rest of this document is in Italian: setup, files, measurements and known li
 
 Con doppio clic, dopo l'installazione:
 
-- `Avvia rete.bat`: accende la rete con il modello grande, senza nodi. Poi apri http://127.0.0.1:8800.
-- `Avvia nodo.bat`: accende un nodo che si unisce alla rete. Avvialo due volte per avere due nodi.
+- `Avvia rete.bat`: accende la rete senza nodi (profilo `mixed`: scheda grafica o processore). Poi apri http://127.0.0.1:8800.
+- `Avvia nodo.bat`: accende un nodo che si unisce alla rete. Chiede quanta memoria offrire. Avvialo due volte per avere due nodi.
 - `Avvia rete (LAN).bat` e `Avvia nodo (LAN).bat`: come sopra, ma fra computer diversi della stessa rete locale. Il nodo chiede l'invito mostrato nella pagina della rete.
 - `Installa.bat`: prepara un computer nuovo a fare da nodo (ambiente Python, PyTorch, controllo di compatibilità, librerie e modello).
 - `check_pc.py`: dice se la scheda grafica del computer è utilizzabile e quale parte del modello può ospitare.
@@ -60,8 +71,9 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe download_model.py big
 $env:PYTHONUTF8='1'
 .\.venv\Scripts\python.exe app.py                                  # modello piccolo su CPU, 4 nodi avviati da qui
-.\.venv\Scripts\python.exe app.py --profile big --wait-for-nodes   # modello grande su GPU, nodi esterni
-.\.venv\Scripts\python.exe node.py                                 # un nodo che si unisce alla rete
+.\.venv\Scripts\python.exe app.py --profile mixed --wait-for-nodes # nodi esterni su scheda grafica o processore, FP32
+.\.venv\Scripts\python.exe app.py --profile big --wait-for-nodes   # solo schede grafiche, FP16, tetto di 2 GB per nodo
+.\.venv\Scripts\python.exe node.py [--cpu] [--max-gb N]            # un nodo che si unisce alla rete
 .\.venv\Scripts\python.exe test_capacity.py  # un nodo solo non regge il modello grande, due sì
 .\.venv\Scripts\python.exe verify.py         # il modello diviso dà gli stessi token di quello intero?
 .\.venv\Scripts\python.exe test_contract.py  # lotti, gas e dispute dello smart contract
@@ -79,6 +91,7 @@ Se la cartella del progetto ha un percorso molto lungo, PyTorch per GPU non si c
 - `drift_test.py`: quanto differiscono i risultati fra processore e scheda grafica, e quanto si allontana chi bara.
 - `test_tolerance.py`: i controlli con tolleranza non accusano i nodi onesti e scoprono tre tipi di baro.
 - `shardmind/secure.py`: canale cifrato con identità verificata e permessi di percorso.
+- `shardmind/planner.py`: decide quali layer affidare a ogni nodo in base a memoria e velocità.
 - `test_security.py`: prove di attacco (estraneo, impostore, intermediario, intercettazione).
 - `shardmind/model.py`: uno stadio del modello (layer contigui) con la sua cache.
 - `shardmind/network.py`: ricevute firmate e controlli sulle ricevute.
@@ -98,6 +111,15 @@ Se la cartella del progetto ha un percorso molto lungo, PyTorch per GPU non si c
 - Una ricevuta alterata viene rilevata da firma e impronta on-chain.
 - Le domande si registrano a lotti: da circa 105.000 gas per una domanda sola a 876 gas ciascuna in un lotto da 100.
 - Chi accusa blocca una cauzione; l'accusato può contestare e un arbitro estratto dal contratto ricalcola. Chi ha mentito perde tutti i crediti.
+
+## Rete mista scheda grafica e processore (2026-12-19)
+
+Profilo `mixed`: Qwen2.5-1.5B in FP32 (5,7 GB). Un nodo su RTX 4060 limitato a 3,5 GB e uno sul processore, sullo stesso computer.
+
+- Il coordinatore ha affidato i layer 0-9 e il vocabolario al processore, i layer 10-27 alla scheda.
+- Circa 5 token/s; il processore è il collo di bottiglia (8,9 ms per layer contro 3,5 della scheda in quel momento).
+- Il lavoro del nodo su processore, ricalcolato dal revisore su scheda grafica, combacia con scarto 0,000006.
+- Limite: un nodo veloce con molta memoria si prende tutto il modello; gli altri restano inutilizzati. Non c'è ancora un criterio per far lavorare tutti.
 
 ## Controlli con tolleranza (2026-12-18, drift_test.py e test_tolerance.py)
 
@@ -157,7 +179,7 @@ Dati stabili fra le due esecuzioni:
 - I nodi sono programmi separati ma sullo stesso computer (127.0.0.1): manca la prova su rete vera, dove ogni passaggio costa di più.
 - La tolleranza dei controlli è tarata su un solo computer: va verificata su altre schede grafiche.
 - Il contratto si fida del verdetto dell'arbitro e del lavoro dichiarato dal coordinatore: la disputa non è ancora ridotta a un'operazione verificabile on-chain.
-- Nell'interfaccia revisore, arbitro e nodi sono identità diverse ma gestite dallo stesso programma.
+- Revisore e arbitro sono identità diverse dai nodi ma gestite dal programma del coordinatore. Può fare l'arbitro solo chi ospita tutto il modello.
 - Il programma del nodo richiede Python, le librerie e la cartella del progetto già presenti: non è ancora un installatore per estranei. La modalità fra computer diversi (LAN) non è stata provata su due macchine vere.
 - La chiave del nodo è salvata in chiaro in `node_data/`.
 - Il controllo è a campione (uno stadio su quattro per sessione): un baro può passare inosservato per più sessioni.

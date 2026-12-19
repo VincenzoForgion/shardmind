@@ -12,7 +12,7 @@ from pathlib import Path
 from eth_account import Account
 
 from . import secure, wire
-from .model import Stage, rel_error, tensor_hash
+from .model import Stage, best_device, rel_error, tensor_hash
 from .network import SessionResult
 from .setup import AUDIT_TOLERANCE, DEVICE, DTYPE, MODEL_DIR
 
@@ -212,7 +212,8 @@ def audit_remote(res, stage_idx, hidden, device=None, dtype=None, tolerance=AUDI
     res.audit_error = None
     if len(inputs) != len(res.receipts) // n or len(outputs) != len(inputs):
         return 0
-    stage = Stage(MODEL_DIR, node.start, node.end, last=node.last, device=device or DEVICE, dtype=dtype or DTYPE)
+    device = device or (best_device() if DEVICE == "auto" else DEVICE)
+    stage = Stage(MODEL_DIR, node.start, node.end, last=node.last, device=device, dtype=dtype or DTYPE)
     worst = 0.0
     try:
         for step, (h_in, h_out) in enumerate(zip(inputs, outputs)):
@@ -227,6 +228,6 @@ def audit_remote(res, stage_idx, hidden, device=None, dtype=None, tolerance=AUDI
         return None
     finally:
         del stage
-        if (device or DEVICE) == "cuda":
+        if device == "cuda":
             import torch
             torch.cuda.empty_cache()

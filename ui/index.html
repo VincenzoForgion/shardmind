@@ -52,6 +52,8 @@
   .shard.empty .cell { background: transparent; box-shadow: inset 0 0 0 1.5px var(--line); border-radius: 2px; }
   .shard.empty .name { color: var(--muted); }
   .shard .hint { font-size: 13px; color: var(--muted); max-width: 30ch; margin-top: 6px; }
+  .waiting { padding: 18px 20px; border: 1.5px dashed var(--line); border-radius: 4px; width: 100%; }
+  .waiting .offer { font-size: 13px; color: var(--muted); margin-top: 4px; }
   .model > .invite { margin: 18px 0 0; max-width: none; font-size: 13px; }
   .invite code { font: 13px var(--text); color: var(--ink); background: var(--sheet); border: 1px solid var(--line);
                  border-radius: 3px; padding: 3px 7px; margin: 0 8px 0 4px; word-break: break-all; }
@@ -212,6 +214,17 @@ function setBusy(on) {
 function renderStrip(s) {
   const strip = $("strip");
   strip.replaceChildren();
+  if (!s.nodes.length) {  // nessun piano: la rete aspetta che i nodi offrano abbastanza memoria
+    const have = (s.lobby || []).reduce((t, o) => t + o.capacity_gb, 0);
+    const wait = el("div", "waiting");
+    wait.append(el("div", "", s.lobby.length
+      ? `${s.lobby.length} ${s.lobby.length === 1 ? "nodo in attesa offre" : "nodi in attesa offrono"} ${have.toFixed(1).replace(".", ",")} GB. Ne servono circa ${s.need_gb.toFixed(1).replace(".", ",")}.`
+      : `Nessun nodo collegato. Servono in tutto circa ${s.need_gb.toFixed(1).replace(".", ",")} GB di memoria.`));
+    (s.lobby || []).forEach((o) => wait.append(el("div", "offer",
+      `${o.device}: ${o.capacity_gb.toFixed(1).replace(".", ",")} GB, ${o.ms_per_layer.toFixed(1).replace(".", ",")} ms per layer`)));
+    strip.append(wait);
+    return;
+  }
   let index = 0;
   s.nodes.forEach((n, slot) => {
     const span = n.layers[1] - n.layers[0];
@@ -225,7 +238,8 @@ function renderStrip(s) {
       cells.append(c);
     }
     const who = el("div", "who");
-    who.append(el("span", "name", n.name), el("span", "layers", `layer ${n.layers[0]}–${n.layers[1] - 1}`));
+    who.append(el("span", "name", n.name), el("span", "layers",
+      `layer ${n.layers[0]}–${n.layers[1] - 1}` + (n.device ? `, ${n.device}` : "")));
     if (n.empty) {
       shard.append(cells, who, el("div", "status", "Posto libero"),
                    el("div", "hint", "Nessun nodo ospita questi layer. Avvia “Avvia nodo.bat” per occuparlo."));
@@ -265,7 +279,8 @@ function renderLedger(s) {
   $("liar").disabled = busy || !complete;
   $("modelLine").textContent = complete
     ? `Un solo modello, tagliato in ${s.nodes.length === 2 ? "due" : s.nodes.length} frammenti. Ogni nodo ne esegue uno e passa il risultato al successivo.`
-    : "La rete è incompleta: finché tutti i frammenti non hanno un nodo, il modello non può rispondere.";
+    : s.nodes.length ? "La rete è incompleta: finché tutti i frammenti non hanno un nodo, il modello non può rispondere."
+    : "La rete si forma quando i nodi collegati offrono abbastanza memoria per tutto il modello.";
   const t = $("tally");
   t.replaceChildren();
   if (s.pending === 0) t.append("Nessuna domanda in attesa di registrazione.");

@@ -28,6 +28,57 @@ class ModelConfig:
         self.vocab = cfg["vocab_size"]
 
 
+BYTES = {"float32": 4, "float16": 2}
+
+
+def best_device():
+    return "cuda" if torch.cuda.is_available() else "cpu"
+
+
+def model_sizes(model_dir, dtype):
+    """Quanta memoria occupano i pezzi del modello, in GB, alla precisione
+    indicata: un layer e il vocabolario (che sta sul primo nodo). Letto
+    dall'intestazione del file dei pesi, senza caricarli."""
+    layer = embed = 0
+    with safe_open(str(Path(model_dir) / WEIGHTS_FILE), framework="pt") as f:
+        for name in f.keys():
+            count = 1
+            for dim in f.get_slice(name).get_shape():
+                count *= dim
+            if name.startswith("model.layers.0."):
+                layer += count
+            elif name == "model.embed_tokens.weight":
+                embed += count
+    gb = BYTES[dtype] / 1024 ** 3
+    return {"layer_gb": layer * gb, "embed_gb": embed * gb}
+
+
+def time_per_layer(model_dir, device, dtype, context=48, steps=12):
+    """Misura quanto impiega questo dispositivo a far passare una parola in
+    un layer del modello, con un po' di contesto gia' in cache. Secondi."""
+    import time
+    stage = Stage(model_dir, 0, 1, device=device, dtype=dtype)
+    hidden = stage.cfg.hidden
+    make = lambda n: torch.randn(1, n, hidden, device=stage.device, dtype=stage.dtype) * 0.1
+    stage.forward("bench", make(context))
+    stage.forward("bench", make(1))  # il primo passo serve solo a scaldare, come fa Petals
+    times = []
+    for _ in range(steps):
+        x = make(1)
+        if stage.device.type == "cuda":
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        stage.forward("bench", x)
+        if stage.device.type == "cuda":
+            torch.cuda.synchronize()
+        times.append(time.perf_counter() - t0)
+    del stage
+    if torch.device(device).type == "cuda":
+        torch.cuda.empty_cache()
+    times.sort()
+    return times[len(times) // 2]
+
+
 def apply_memory_cap(device, cap_gb):
     """Impone al programma un tetto di memoria sulla scheda grafica: oltre
     quel limite PyTorch rifiuta di allocare e il caricamento fallisce."""

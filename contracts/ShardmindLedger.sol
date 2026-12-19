@@ -82,6 +82,17 @@ contract ShardmindLedger {
         emit NodeRegistered(msg.sender, layerStart, layerEnd);
     }
 
+    /// Un nodo gia' registrato cambia la parte di modello che ospita, per
+    /// esempio quando la rete viene riorganizzata. Crediti e stato restano.
+    function setLayers(uint16 layerStart, uint16 layerEnd) external {
+        Node storage n = nodes[msg.sender];
+        require(n.registered && !n.jailed, "nodo non ammesso");
+        require(layerStart < layerEnd && layerEnd <= totalLayers, "layer non validi");
+        n.layerStart = layerStart;
+        n.layerEnd = layerEnd;
+        emit NodeRegistered(msg.sender, layerStart, layerEnd);
+    }
+
     /// Registra un lotto di sessioni con una sola transazione: l'impronta di
     /// tutte le sessioni e il lavoro totale di ogni nodo.
     function recordBatch(bytes32 root, uint32 sessions, address[] calldata workers, uint256[] calldata work) external {
@@ -121,7 +132,8 @@ contract ShardmindLedger {
         emit Accused(id, s.sessionId, stage, accused, msg.sender, deadline);
     }
 
-    /// L'accusato chiede un secondo parere: il contratto estrae un arbitro.
+    /// L'accusato chiede un secondo parere: il contratto estrae un arbitro
+    /// fra i nodi che ospitano l'intero modello.
     function contest(uint256 id) external {
         Accusation storage a = accusations[id];
         require(a.status == Status.Open, "accusa non aperta");
@@ -131,7 +143,11 @@ contract ShardmindLedger {
         uint256 seed = uint256(keccak256(abi.encode(blockhash(block.number - 1), id)));
         for (uint256 i = 0; i < n; i++) {
             address c = nodeList[(seed + i) % n];
-            if (c != a.accuser && c != a.accused && !nodes[c].jailed) {
+            // Puo' fare l'arbitro solo chi ospita tutto il modello: deve poter
+            // ricalcolare il lavoro di qualunque stadio.
+            Node storage candidate = nodes[c];
+            if (c != a.accuser && c != a.accused && !candidate.jailed
+                && candidate.layerStart == 0 && candidate.layerEnd == totalLayers) {
                 a.arbiter = c;
                 break;
             }

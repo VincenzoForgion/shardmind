@@ -6,22 +6,33 @@ from pathlib import Path
 MODELS = Path(__file__).parent.parent / "models"
 
 PROFILES = {
-    # Modello piccolo su CPU, quattro nodi avviati dal coordinatore.
+    # Modello piccolo su processore, quattro nodi avviati dal coordinatore.
     "small": {
         "label": "Qwen2.5-0.5B-Instruct",
         "repo": "Qwen/Qwen2.5-0.5B-Instruct",
         "model_dir": MODELS / "qwen2.5-0.5b-instruct",
         "split": [("A", 0, 6), ("B", 6, 12), ("C", 12, 18), ("D", 18, 24)],
-        "device": "cpu", "dtype": "float32", "memory_cap_gb": None,
+        "device": "cpu", "devices": ["cpu"], "dtype": "float32", "memory_cap_gb": None,
     },
-    # Modello tre volte piu' grande su scheda grafica, due nodi con un tetto di
-    # memoria ciascuno: nessuno dei due potrebbe caricarlo da solo.
+    # Modello tre volte piu' grande, solo schede grafiche a meta' precisione.
+    # Il tetto di 2 GB per nodo simula computer piccoli: nessuno potrebbe
+    # caricarlo da solo.
     "big": {
         "label": "Qwen2.5-1.5B-Instruct",
         "repo": "Qwen/Qwen2.5-1.5B-Instruct",
         "model_dir": MODELS / "qwen2.5-1.5b-instruct",
         "split": [("A", 0, 12), ("B", 12, 28)],
-        "device": "cuda", "dtype": "float16", "memory_cap_gb": 2.0,
+        "device": "cuda", "devices": ["cuda"], "dtype": "float16", "memory_cap_gb": 2.0,
+    },
+    # Lo stesso modello a precisione piena, aperto a nodi su scheda grafica e
+    # su processore. La precisione e' una sola per tutta la rete, cosi' i
+    # controlli a tolleranza restano affidabili fra hardware diversi.
+    "mixed": {
+        "label": "Qwen2.5-1.5B-Instruct",
+        "repo": "Qwen/Qwen2.5-1.5B-Instruct",
+        "model_dir": MODELS / "qwen2.5-1.5b-instruct",
+        "split": None,  # decisa dal coordinatore in base ai nodi che si presentano
+        "device": "auto", "devices": ["cuda", "cpu"], "dtype": "float32", "memory_cap_gb": None,
     },
 }
 

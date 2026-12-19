@@ -22,7 +22,7 @@ from eth_account import Account
 from eth_utils import keccak
 
 from . import secure, wire
-from .model import Stage, apply_memory_cap, degrade, gpu_peak_mb, tensor_bytes
+from .model import Stage, apply_memory_cap, best_device, degrade, gpu_peak_mb, tensor_bytes
 from .network import Node, receipt_digest
 from .setup import DEVICE, DTYPE, MEMORY_CAP_GB, MODEL_DIR
 
@@ -32,9 +32,12 @@ CONTEST_SELECTOR = "0x" + keccak(text="contest(uint256)")[:4].hex()
 
 
 class NodeService:
-    def __init__(self, name, key, start, end, first=False, last=False, cheat=None, hub_address=None):
-        apply_memory_cap(DEVICE, MEMORY_CAP_GB)
-        stage = Stage(MODEL_DIR, start, end, first=first, last=last, device=DEVICE, dtype=DTYPE)
+    def __init__(self, name, key, start, end, first=False, last=False, cheat=None, hub_address=None,
+                 device=None, memory_cap_gb=None):
+        device = device or (best_device() if DEVICE == "auto" else DEVICE)
+        self.memory_cap_gb = memory_cap_gb or MEMORY_CAP_GB
+        apply_memory_cap(device, self.memory_cap_gb)
+        stage = Stage(MODEL_DIR, start, end, first=first, last=last, device=device, dtype=DTYPE)
         if cheat in ("skip-layer", "quant8"):  # bari discreti, per le prove
             degrade(stage, cheat)
         self.node = Node(name, Account.from_key(key), stage, cheat=cheat)
@@ -159,7 +162,7 @@ class NodeService:
                 "rss": mem.rss, "peak": getattr(mem, "peak_wset", mem.rss),
                 "device": self.stage.device.type,
                 "gpu_peak_mb": gpu_peak_mb() if self.stage.device.type == "cuda" else None,
-                "memory_cap_gb": MEMORY_CAP_GB, "refused": self.refused,
+                "memory_cap_gb": self.memory_cap_gb, "refused": self.refused,
                 "open_sessions": len(self.sessions), "open_caches": self.stage.open_sessions()}
 
     def _only_hub(self, peer):

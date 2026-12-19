@@ -77,7 +77,9 @@ class Ledger:
                 funding = self.w3.eth.send_transaction(
                     {"from": self.coordinator, "to": address, "value": 5 * 10 ** 16})
                 self.w3.eth.wait_for_transaction_receipt(funding)
-            return self._unsigned(self.contract.functions.registerNode(start, end), address)
+            registered = self.contract.functions.nodes(address).call()[0]
+            fn = self.contract.functions.setLayers if registered else self.contract.functions.registerNode
+            return self._unsigned(fn(start, end), address)
 
     def _unsigned(self, fn, address):
         tx = fn.build_transaction({

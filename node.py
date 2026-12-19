@@ -1,9 +1,11 @@
 """Shardmind: programma per partecipare alla rete come nodo.
 
-Avvio: doppio clic su "Avvia nodo.bat", oppure: python node.py [--invite INVITO] [--lan]
+Avvio: doppio clic su "Avvia nodo.bat", oppure:
+  python node.py [--invite INVITO] [--lan] [--cpu] [--max-gb N]
 
-Il programma controlla il computer, crea l'identità del nodo, chiede alla rete
-quale parte del modello ospitare, la carica, si registra sulla blockchain e
+Il programma controlla il computer, crea l'identità del nodo, misura quanta
+memoria e quanta velocità può offrire, e le dichiara alla rete. Quando la rete
+gli affida una parte del modello la carica, si registra sulla blockchain e
 resta in ascolto. Per uscire: Ctrl+C o chiudere la finestra.
 
 L'invito ha la forma  0xIndirizzoDelCoordinatore@computer:porta  e si copia
@@ -13,7 +15,6 @@ solo con chi dimostra di essere proprio lui.
 import argparse
 import os
 import re
-import socket
 import sys
 import threading
 import time
@@ -22,6 +23,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 DATA_DIR = HERE / "node_data"
 INVITE_RE = re.compile(r"^(0x[0-9a-fA-F]{40})@([^:@\s]+):(\d{1,5})$")
+DEVICE_NAMES = {"cuda": "scheda grafica", "cpu": "processore"}
 
 
 def say(step, text):
@@ -66,23 +68,29 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--invite", help="invito copiato dalla pagina della rete")
     ap.add_argument("--lan", action="store_true", help="accetta connessioni da altri computer della rete locale")
+    ap.add_argument("--cpu", action="store_true", help="usa il processore anche se c'è una scheda grafica")
+    ap.add_argument("--max-gb", type=float, help="memoria massima da mettere a disposizione, in GB")
     args = ap.parse_args()
     print("Shardmind: avvio del nodo\n")
     hub_address, hub_addr = read_invite(args.invite)
 
+    import psutil
     import torch
+    has_gpu = torch.cuda.is_available() and not args.cpu
     if torch.cuda.is_available():
         vram = torch.cuda.get_device_properties(0).total_memory / 1024 ** 3
-        say("1/6", f"Computer: scheda grafica {torch.cuda.get_device_name(0)} con {vram:.0f} GB")
+        say("1/7", f"Computer: scheda grafica {torch.cuda.get_device_name(0)} con {vram:.0f} GB"
+                   + (" (non usata: richiesto il processore)" if args.cpu else ""))
     else:
-        say("1/6", "Computer: nessuna scheda grafica compatibile, userò il processore")
+        say("1/7", "Computer: nessuna scheda grafica compatibile, userò il processore")
 
     account, pid_file = claim_identity()
-    say("2/6", f"Identità del nodo: {account.address} (chiave salvata in node_data, non condividerla)")
+    say("2/7", f"Identità del nodo: {account.address} (chiave salvata in node_data, non condividerla)")
 
     from shardmind import secure, wire
+    identity = secure.Identity(account)
 
-    def ask_hub(identity, message):
+    def ask_hub(message):
         """Parla con il coordinatore su un canale cifrato: deve rispondere
         proprio l'indirizzo scritto nell'invito."""
         try:
@@ -98,34 +106,64 @@ def main():
             raise SystemExit(f"La rete ha rifiutato la richiesta: {reply.get('error')}")
         return reply
 
-    task = ask_hub(secure.Identity(account), {"op": "join"})
-    os.environ["SHARDMIND_PROFILE"] = task["profile"]  # va impostato prima di caricare il resto
-    from shardmind.model import WEIGHTS_FILE, file_hash
+    net = ask_hub({"op": "join"})
+    os.environ["SHARDMIND_PROFILE"] = net["profile"]  # va impostato prima di caricare il resto
+    from shardmind.model import WEIGHTS_FILE, file_hash, time_per_layer
     from shardmind.node_server import NodeService, make_server
-    from shardmind.setup import DEVICE, MEMORY_CAP_GB, MODEL_DIR
-    say("3/6", f"Coordinatore verificato. La rete ti affida i layer {task['start']}–{task['end'] - 1} di {task['model']}")
-    if DEVICE == "cuda" and not torch.cuda.is_available():
-        raise SystemExit("Questa rete richiede una scheda grafica NVIDIA, che qui non risulta disponibile.")
+    from shardmind.setup import MODEL_DIR
+    device = "cuda" if has_gpu and "cuda" in net["devices"] else "cpu"
+    if device not in net["devices"]:
+        raise SystemExit(f"Questa rete accetta solo nodi su {', '.join(DEVICE_NAMES[d] for d in net['devices'])},"
+                         f" che qui non è disponibile.")
+    say("3/7", f"Coordinatore verificato. La rete usa {net['model']}")
 
     if not (MODEL_DIR / WEIGHTS_FILE).exists():
-        say("4/6", "Scarico il modello dalla pagina ufficiale (può richiedere alcuni minuti)…")
+        say("4/7", "Scarico il modello dalla pagina ufficiale (può richiedere alcuni minuti)…")
         from download_model import download
-        download(task["profile"])
-    if file_hash(MODEL_DIR / WEIGHTS_FILE) != task["model_hash"]:
+        download(net["profile"])
+    if file_hash(MODEL_DIR / WEIGHTS_FILE) != net["model_hash"]:
         raise SystemExit("Il modello su questo computer non è quello usato dalla rete: impronta diversa.")
-    say("4/6", "Modello presente e verificato: l'impronta coincide con quella registrata sulla blockchain")
+    say("4/7", "Modello presente e verificato: l'impronta coincide con quella registrata sulla blockchain")
+
+    # Quanto offrire: la memoria libera adesso, non quella totale, con un margine.
+    if device == "cuda":
+        free = torch.cuda.mem_get_info(0)[0] / 1024 ** 3 - 0.3
+    else:
+        free = psutil.virtual_memory().available / 1024 ** 3 - 1.5
+    limit = args.max_gb or net.get("memory_cap_gb")
+    capacity_gb = min(free, limit) if limit else free
+    if capacity_gb < 0.5:
+        raise SystemExit("Memoria libera insufficiente: chiudi qualche programma e riprova.")
+    speed = time_per_layer(MODEL_DIR, device, net["dtype"])
+    say("5/7", f"Offro alla rete: {DEVICE_NAMES[device]}, {capacity_gb:.1f} GB di memoria,"
+               f" {speed * 1000:.1f} ms per layer")
+
+    status = ask_hub({"op": "offer", "device": device, "capacity_gb": capacity_gb, "sec_per_layer": speed})
+    told = None
+    while status["status"] != "assigned":
+        if status["status"] == "full":
+            raise SystemExit("La rete è già completa: per ora non servono altri nodi.")
+        line = (f"       in attesa: {status['nodes']} nodi offrono {status['have_gb']:.1f} GB,"
+                f" ne servono circa {status['need_gb']:.1f}")
+        if line != told:
+            print(line, flush=True)
+            told = line
+        time.sleep(2)
+        status = ask_hub({"op": "poll"})
+    task = status
+    say("6/7", f"La rete ti affida i layer {task['start']}–{task['end'] - 1}")
 
     try:
-        service = NodeService(task["name"], account.key, task["start"], task["end"],
-                              first=task["first"], last=task["last"], hub_address=hub_address)
+        service = NodeService(task["name"], account.key, task["start"], task["end"], first=task["first"],
+                              last=task["last"], hub_address=hub_address, device=device,
+                              memory_cap_gb=capacity_gb + 0.3 if device == "cuda" else None)
     except torch.OutOfMemoryError:
-        raise SystemExit(f"Memoria insufficiente: questa parte non entra nel limite di {MEMORY_CAP_GB} GB.")
-    service.contract = task["contract"]
+        raise SystemExit("Memoria insufficiente per la parte assegnata: riavvia offrendo meno con --max-gb.")
+    service.contract = net["contract"]
     stats = service.stats()
     used = f"{stats['gpu_peak_mb'] / 1000:.2f} GB di scheda grafica" if stats["gpu_peak_mb"] else \
            f"{stats['rss'] / 1e9:.2f} GB di memoria"
-    cap = f" (limite {MEMORY_CAP_GB} GB)" if MEMORY_CAP_GB else ""
-    say("5/6", f"La tua parte del modello è caricata: {used}{cap}")
+    print(f"       parte caricata: {used}", flush=True)
 
     # Se la rete sta su un altro indirizzo (non questo computer), anche il nodo
     # deve essere raggiungibile dalla rete locale, altrimenti nessuno lo trova.
@@ -137,13 +175,12 @@ def main():
     raw_tx = None
     if task["tx"]:
         from eth_account import Account
-        if task["tx"].get("to") != task["contract"]:
+        if task["tx"].get("to") != net["contract"]:
             raise SystemExit("La rete ha chiesto di firmare una transazione verso un indirizzo inatteso.")
         signed = Account.sign_transaction(task["tx"], account.key)
         raw_tx = "0x" + signed.raw_transaction.hex().removeprefix("0x")
-    ask_hub(service.identity, {"op": "ready", "port": port, "raw_tx": raw_tx})
-    say("6/6", "Registrato sulla blockchain e collegato alla rete" if raw_tx else
-        "Già registrato sulla blockchain: ricollegato alla rete")
+    ask_hub({"op": "ready", "port": port, "raw_tx": raw_tx})
+    say("7/7", "Registrato sulla blockchain e collegato alla rete")
 
     where = "da altri computer della rete locale" if lan else "solo da questo computer"
     print(f"\nIl nodo {task['name']} è attivo sulla porta {port} (raggiungibile {where}).")

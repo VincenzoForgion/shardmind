@@ -35,8 +35,10 @@ def main():
     for i, name in enumerate("ABCD"):
         ledger.register_node(name, route[i].address, i * 6, i * 6 + 6)
     v1, v2 = acc[5].address, acc[6].address
+    v3 = acc[7].address
     ledger.register_node("V1", v1, 0, 24)
     ledger.register_node("V2", v2, 0, 24)
+    ledger.register_node("V3", v3, 0, 24)
     credits = lambda a: ledger.node_state(a)["credits"]
     jailed = lambda a: ledger.node_state(a)["jailed"]
 
@@ -69,6 +71,7 @@ def main():
     a1 = ledger.accuse(last.session, 1, v2)
     arbiter = ledger.contest(a1, victim)
     check("l'arbitro estratto non è né accusatore né accusato", arbiter not in (v2, victim))
+    check("l'arbitro è un nodo che ospita tutto il modello", arbiter in (v1, v3))
     check("solo l'arbitro estratto può decidere", reverts(lambda: ledger.resolve(a1, True, v2)))
     ledger.resolve(a1, False, arbiter)
     check("l'accusatore bugiardo perde tutto ed è escluso", credits(v2) == 0 and jailed(v2))
@@ -82,7 +85,16 @@ def main():
     ledger.resolve(a2, True, arbiter)
     check("l'arbitro conferma: baro escluso", jailed(route[3].address) and credits(route[3].address) == 0)
 
-    print("5. Tentativi non validi")
+    print("5. Un nodo riorganizzato cambia i propri layer")
+    before_a = credits(route[0].address)
+    ledger.w3.eth.wait_for_transaction_receipt(
+        ledger.contract.functions.setLayers(0, 10).transact({"from": route[0].address}))
+    state = ledger.node_state(route[0].address)
+    check("i layer cambiano e i crediti restano", state["layers"] == (0, 10) and state["credits"] == before_a)
+    check("un nodo escluso non può cambiarli", reverts(
+        lambda: ledger.contract.functions.setLayers(0, 4).transact({"from": route[2].address})))
+
+    print("6. Tentativi non validi")
     other = sessions[0]
     check("non si accusa due volte lo stesso stadio", reverts(lambda: ledger.accuse(last.session, 1, v1)))
     check("un nodo escluso non può accusare", reverts(lambda: ledger.accuse(other.session, 0, v2)))

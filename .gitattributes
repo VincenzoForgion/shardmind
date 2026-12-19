@@ -1,0 +1,2 @@
+# I file .bat devono mantenere i ritorni a capo di Windows, anche nello ZIP scaricato da GitHub.
+*.bat -text

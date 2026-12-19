@@ -25,6 +25,15 @@ This is an early prototype built in public. Everything below runs on a single ma
 - **Privacy.** Nodes can see the activations they process.
 - **Not audited.** The security scheme uses standard primitives but has had no expert review.
 
+## Run a node on a second computer (untested across real machines)
+
+Needs Windows, Python 3.11 and an NVIDIA GPU with about 2 GB of free memory.
+
+1. On the first computer run `Avvia rete (LAN).bat`, open http://127.0.0.1:8800 and copy the invite.
+2. On the same computer run `Avvia nodo (LAN).bat` and paste the invite. It takes the first slice.
+3. On the second computer download this repository into a short path such as `C:\Shardmind`, run `Installa.bat` (about 6 GB of downloads, with a hardware check before the model is fetched), then run `Avvia nodo (LAN).bat` and paste the same invite.
+4. Allow Python through the Windows firewall on private networks on both computers.
+
 The rest of this document is in Italian: setup, files, measurements and known limits.
 
 ---
@@ -38,6 +47,8 @@ Con doppio clic, dopo l'installazione:
 - `Avvia rete.bat`: accende la rete con il modello grande, senza nodi. Poi apri http://127.0.0.1:8800.
 - `Avvia nodo.bat`: accende un nodo che si unisce alla rete. Avvialo due volte per avere due nodi.
 - `Avvia rete (LAN).bat` e `Avvia nodo (LAN).bat`: come sopra, ma fra computer diversi della stessa rete locale. Il nodo chiede l'invito mostrato nella pagina della rete.
+- `Installa.bat`: prepara un computer nuovo a fare da nodo (ambiente Python, PyTorch, controllo di compatibilità, librerie e modello).
+- `check_pc.py`: dice se la scheda grafica del computer è utilizzabile e quale parte del modello può ospitare.
 
 Installazione e comandi da terminale:
 
@@ -57,7 +68,7 @@ $env:PYTHONUTF8='1'
 .\.venv\Scripts\python.exe demo_net.py       # demo e misure da terminale (modello piccolo)
 ```
 
-Se la cartella del progetto ha un percorso molto lungo, PyTorch per GPU non si carica: i file `.bat` assegnano alla cartella la lettera `S:` per evitarlo. In una cartella dal percorso breve non serve.
+Se la cartella del progetto ha un percorso molto lungo, PyTorch per GPU non si carica: in quel caso i file `.bat` assegnano alla cartella la lettera `S:`. In una cartella dal percorso breve, come `C:\Shardmind`, lavorano sul posto.
 
 ## File
 

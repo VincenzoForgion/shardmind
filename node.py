@@ -127,7 +127,10 @@ def main():
     cap = f" (limite {MEMORY_CAP_GB} GB)" if MEMORY_CAP_GB else ""
     say("5/6", f"La tua parte del modello è caricata: {used}{cap}")
 
-    server = make_server(service, 0, host="0.0.0.0" if args.lan else "127.0.0.1")
+    # Se la rete sta su un altro indirizzo (non questo computer), anche il nodo
+    # deve essere raggiungibile dalla rete locale, altrimenti nessuno lo trova.
+    lan = args.lan or hub_addr[0] not in ("127.0.0.1", "localhost")
+    server = make_server(service, 0, host="0.0.0.0" if lan else "127.0.0.1")
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -142,7 +145,7 @@ def main():
     say("6/6", "Registrato sulla blockchain e collegato alla rete" if raw_tx else
         "Già registrato sulla blockchain: ricollegato alla rete")
 
-    where = "da altri computer della rete locale" if args.lan else "solo da questo computer"
+    where = "da altri computer della rete locale" if lan else "solo da questo computer"
     print(f"\nIl nodo {task['name']} è attivo sulla porta {port} (raggiungibile {where}).")
     print("Connessioni cifrate; accetta comandi solo dal coordinatore dell'invito.")
     print("Lascia aperta questa finestra; premi Ctrl+C per uscire.\n")

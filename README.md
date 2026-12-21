@@ -90,6 +90,7 @@ Se la cartella del progetto ha un percorso molto lungo, PyTorch per GPU non si c
 - `test_capacity.py`: prova del modello che non entra in un nodo solo.
 - `drift_test.py`: quanto differiscono i risultati fra processore e scheda grafica, e quanto si allontana chi bara.
 - `test_tolerance.py`: i controlli con tolleranza non accusano i nodi onesti e scoprono tre tipi di baro.
+- `sim_network.py`: misura la velocità con ritardi di rete simulati fra i nodi.
 - `shardmind/secure.py`: canale cifrato con identità verificata e permessi di percorso.
 - `shardmind/planner.py`: decide quali layer affidare a ogni nodo in base a memoria e velocità.
 - `test_security.py`: prove di attacco (estraneo, impostore, intermediario, intercettazione).
@@ -111,6 +112,24 @@ Se la cartella del progetto ha un percorso molto lungo, PyTorch per GPU non si c
 - Una ricevuta alterata viene rilevata da firma e impronta on-chain.
 - Le domande si registrano a lotti: da circa 105.000 gas per una domanda sola a 876 gas ciascuna in un lotto da 100.
 - Chi accusa blocca una cauzione; l'accusato può contestare e un arbitro estratto dal contratto ricalcola. Chi ha mentito perde tutti i crediti.
+
+## Costo della rete, simulato (2026-12-21, sim_network.py)
+
+Nodi sullo stesso computer, ma ogni collegamento ritarda i dati come una rete vera. Ritardo di sola andata per collegamento.
+
+| Ritardo | 2 nodi su scheda grafica | 4 nodi su processore |
+|---|---|---|
+| 0 ms, stesso computer | 24,7 token/s | 11,7 token/s |
+| 2 ms, Wi-Fi di casa | 22,8 | 8,8 |
+| 10 ms, stessa città | 14,5 | 6,6 |
+| 25 ms, stesso paese | 9,0 | 4,2 |
+| 50 ms, Europa | 5,8 | 2,5 |
+| 100 ms, altro continente | 3,5 | 1,4 |
+
+- La rete costa, per ogni token, il ritardo moltiplicato per il numero di passaggi: 2 con due nodi, 6 con quattro (andata lungo la catena e ritorno). Misurato e previsto coincidono entro pochi millisecondi.
+- Aprire una sessione costa diversi andata e ritorno in più (connessione cifrata e verifica d'identità per ogni collegamento): con 100 ms di ritardo il primo token arriva dopo 2-4 secondi.
+- Con le pause di rete anche il calcolo sulla scheda grafica rallenta, da 40 a 84 ms per token: probabilmente la scheda riduce la frequenza quando resta inattiva fra un token e l'altro.
+- È una simulazione: ritardo fisso, senza perdite di pacchetti né variazioni.
 
 ## Rete mista scheda grafica e processore (2026-12-19)
 

@@ -3,6 +3,15 @@ rem Usato dagli altri file di avvio: si sposta nella cartella del progetto.
 rem Se il percorso e' molto lungo PyTorch non riesce a caricarsi: in quel caso
 rem alla cartella viene assegnata la lettera S:, che sparisce alla disconnessione.
 set "QUI=%~dp0"
+echo "%QUI%" | find /i ".zip" >nul
+if not errorlevel 1 (
+  echo.
+  echo Stai avviando il programma da dentro il file ZIP, senza averlo estratto.
+  echo Chiudi questa finestra, fai clic destro sul file ZIP, scegli "Estrai tutto"
+  echo e come destinazione scrivi C:\Shardmind. Poi avvia il file da quella cartella.
+  echo.
+  exit /b 1
+)
 if "%QUI:~70,1%"=="" (
   cd /d "%~dp0"
   exit /b 0
